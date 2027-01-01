@@ -1,12 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { LiveController } from "./live-controller";
+import ModelManager from "./ModelManager";
 import "./App.css";
-
-const languages = [
-    { code: "en", name: "English" },
-    { code: "hi", name: "Hindi" },
-    { code: "mr", name: "Marathi" }
-];
 
 const processingStages = {
     preparing: { title: "Preparing your file", button: "Preparing…", detail: "Checking the selected recording." },
@@ -50,14 +45,30 @@ function App() {
     const [liveLevel, setLiveLevel] = useState(0);
     const [liveSeconds, setLiveSeconds] = useState(0);
     const [exportFeedback, setExportFeedback] = useState(null);
+    const [inventory, setInventory] = useState(null);
+    const [checkingModels, setCheckingModels] = useState(true);
+    const [modelFeedback, setModelFeedback] = useState(null);
+    const [modelProgress, setModelProgress] = useState(null);
+    const [modelCancelling, setModelCancelling] = useState(false);
+    const [modelSearch, setModelSearch] = useState("");
     const controller = useRef(null);
     const liveOutput = useRef(null);
     const followLiveOutput = useRef(true);
     const live = mode === "live";
+    const managingModels = mode === "models";
+    const languageModel = inventory?.models.find((model) => model.languages.includes(language));
+    const vadModel = inventory?.models.find((model) => model.shared);
+    const languageOptions = (inventory?.models || []).flatMap((model) =>
+        model.languageOptions.map((option) => ({ ...option, installed: model.status === "installed" }))
+    ).sort((a, b) => a.name.localeCompare(b.name, "en"));
+    const installedLanguages = languageOptions.filter((option) => option.installed);
+    const availableLanguages = languageOptions.filter((option) => !option.installed);
+    const selectedLanguageName = languageOptions.find((option) => option.code === language)?.name || language;
+    const modelReady = languageModel?.status === "installed" && vadModel?.status === "installed";
     const liveBusy = liveStatus !== "idle";
     const listening = liveStatus === "listening";
-    const canClearLive = !liveBusy && operation === null && Boolean(liveTranscript.final || liveTranscript.partial || liveSeconds || liveLevel || liveError || liveFinished);
-    const busy = operation !== null || liveBusy;
+    const canClearLive = !liveBusy && !checkingModels && operation === null && Boolean(liveTranscript.final || liveTranscript.partial || liveSeconds || liveLevel || liveError || liveFinished);
+    const busy = operation !== null || liveBusy || checkingModels;
     const canClearFile = !busy && Boolean(audio || result || error || exportFeedback);
     const transcribing = operation === "transcribing";
     const exportText = live ? liveTranscript.final : result?.text;
@@ -70,6 +81,18 @@ function App() {
     }, []);
 
     useEffect(() => () => { controller.current?.finish("", false); }, []);
+
+    useEffect(() => {
+        let current = true;
+        const unsubscribe = window.tinyASR?.onModelProgress?.(setModelProgress);
+        request((api) => api.listModels()).then((response) => {
+            if (!current) return;
+            if (response.ok) setInventory(response.data);
+            else setModelFeedback({ error: true, message: response.error });
+            setCheckingModels(false);
+        });
+        return () => { current = false; unsubscribe?.(); };
+    }, []);
 
     useEffect(() => {
         if (followLiveOutput.current && liveOutput.current) {
@@ -194,6 +217,53 @@ function App() {
         }
     }
 
+    async function refreshModels() {
+        setOperation("model-refresh");
+        setModelFeedback(null);
+        try {
+            const response = await request((api) => api.listModels());
+            if (response.ok) setInventory(response.data);
+            else {
+                setInventory(null);
+                setModelFeedback({ error: true, message: response.error });
+            }
+        } finally {
+            setOperation(null);
+        }
+    }
+
+    async function changeModel(id, action) {
+        setOperation(action === "download" ? "model-download" : "model-remove");
+        setModelCancelling(false);
+        setModelProgress(null);
+        setModelFeedback(null);
+        try {
+            const response = await request((api) => action === "download" ? api.downloadModel(id) : api.removeModel(id));
+            if (response.ok) {
+                setInventory(response.data);
+                if (action === "download") setModelFeedback({ error: false, message: "Model installed successfully." });
+            } else {
+                const cancelled = response.error === "Download cancelled.";
+                setModelFeedback({ error: !cancelled, message: response.error });
+                const refreshed = await request((api) => api.listModels());
+                setInventory(refreshed.ok ? refreshed.data : null);
+            }
+        } finally {
+            setOperation(null);
+            setModelProgress(null);
+            setModelCancelling(false);
+        }
+    }
+
+    async function cancelModelDownload() {
+        setModelCancelling(true);
+        const response = await request((api) => api.cancelModelDownload());
+        if (!response.ok) {
+            setModelFeedback({ error: true, message: response.error });
+            setModelCancelling(false);
+        }
+    }
+
     function changeMode(nextMode) {
         if (nextMode !== mode) setExportFeedback(null);
         setMode(nextMode);
@@ -214,16 +284,24 @@ function App() {
             <div className="workspace">
                 <div className="workspace-heading">
                     <div>
-                        <h1>{live ? "Live transcription" : "File transcription"}</h1>
-                        <p>{live ? "Speak into your microphone and see your words appear as you talk." : "Turn audio and video recordings into text, entirely on your device."}</p>
+                        <h1>{managingModels ? "Models" : live ? "Live transcription" : "File transcription"}</h1>
+                        <p>{managingModels ? "Download and manage the files used for on-device recognition." : live ? "Speak into your microphone and see your words appear as you talk." : "Turn audio and video recordings into text, entirely on your device."}</p>
                     </div>
-                    <div className="mode-switch" role="group" aria-label="Transcription mode">
-                        <button aria-pressed={!live} disabled={busy} onClick={() => changeMode("file")}>File</button>
+                    <div className="mode-switch" role="group" aria-label="Workspace">
+                        <button aria-pressed={mode === "file"} disabled={busy} onClick={() => changeMode("file")}>File</button>
                         <button aria-pressed={live} disabled={busy} onClick={() => changeMode("live")}>Microphone</button>
+                        <button aria-pressed={managingModels} disabled={busy} onClick={() => { setModelSearch(""); changeMode("models"); }}>Models</button>
                     </div>
                 </div>
 
-                <div className="transcription-layout">
+                {managingModels ? (
+                    <ModelManager
+                        inventory={inventory} busy={busy} operation={operation}
+                        progress={modelProgress} feedback={modelFeedback} cancelling={modelCancelling} onRefresh={refreshModels}
+                        onDownload={(id) => changeModel(id, "download")} onRemove={(id) => changeModel(id, "remove")}
+                        onCancel={cancelModelDownload} search={modelSearch} onSearch={setModelSearch}
+                    />
+                ) : <div className="transcription-layout">
                     <section className="input-panel" aria-labelledby="audio-heading">
                         <div className="input-header">
                             <h2 id="audio-heading">{live ? "Microphone" : "Media source"}</h2>
@@ -264,19 +342,36 @@ function App() {
                             setError("");
                             setExportFeedback(null);
                         }}>
-                            {languages.map((item) => (
-                                <option key={item.code} value={item.code}>{item.name}</option>
-                            ))}
+                            {!inventory && <option value={language}>{language === "en" ? "English" : language}</option>}
+                            {installedLanguages.length > 0 && (
+                                <optgroup label="Installed language packs">
+                                    {installedLanguages.map((item) => <option key={item.code} value={item.code}>{item.name}</option>)}
+                                </optgroup>
+                            )}
+                            {availableLanguages.length > 0 && (
+                                <optgroup label="Available to download">
+                                    {availableLanguages.map((item) => <option key={item.code} value={item.code}>{item.name}</option>)}
+                                </optgroup>
+                            )}
                         </select>
 
                         {live ? (
-                            liveStatus === "idle" ? <button className="primary-button" onClick={startLive} disabled={busy}>Start listening</button> :
+                            liveStatus === "idle" ? <button className="primary-button" onClick={startLive} disabled={busy || !modelReady}>Start listening</button> :
                             listening ? <button className="primary-button stop-button" onClick={() => controller.current?.stop()}>Stop listening</button> :
                             liveStatus === "stopping" || liveStatus === "cancelling" ? <button className="primary-button" disabled>{liveStatus === "stopping" ? "Finalizing…" : "Cancelling…"}</button> :
                             <button className="primary-button" onClick={() => { setLiveStatus("cancelling"); controller.current?.finish(); }}>Cancel startup</button>
-                        ) : <button className="primary-button" onClick={transcribe} disabled={!audio || busy}>
+                        ) : <button className="primary-button" onClick={transcribe} disabled={!audio || busy || !modelReady}>
                             {transcribing ? currentStage.button : "Transcribe file"}
                         </button>}
+                        {!modelReady && !liveBusy && (
+                            <div className="model-required">
+                                <p>{!inventory ? "Check your installed models before transcribing." : languageModel?.status !== "installed" ? `${selectedLanguageName} model needs to be installed.` : "The shared voice detection model needs to be installed."}</p>
+                                <button className="model-link" disabled={busy} onClick={() => {
+                                    setModelSearch(!inventory ? "" : languageModel?.status !== "installed" ? selectedLanguageName : "voice activity detection");
+                                    changeMode("models");
+                                }}>Manage models</button>
+                            </div>
+                        )}
                         {(live ? liveError : error) && (
                             <div className="error-message" role="alert">
                                 <span className="error-icon" aria-hidden="true">!</span>
@@ -342,7 +437,7 @@ function App() {
                             </div>
                         </div>
                     </section>
-                </div>
+                </div>}
             </div>
         </main>
     );

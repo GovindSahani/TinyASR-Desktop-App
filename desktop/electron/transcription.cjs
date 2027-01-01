@@ -4,15 +4,10 @@ const { withPreparedAudio } = require("./media.cjs");
 const { runLocalProcess } = require("./local-process.cjs");
 const { UserError } = require("./errors.cjs");
 const { parseFileTranscript } = require("./timed-words.cjs");
+const { modelById, modelForLanguage, requireModel } = require("./models.cjs");
 
 const projectRoot = path.resolve(__dirname, "..", "..");
 const executable = path.join(projectRoot, "cli", "target", "release", "tinyasr-cli.exe");
-const modelDirectory = path.join(projectRoot, "models");
-const languageModels = new Map([
-    ["en", "en-ru-uk.tzf"],
-    ["hi", "hi-mr-ur.tzf"],
-    ["mr", "hi-mr-ur.tzf"]
-]);
 
 async function requireFile(filePath, message) {
     const info = await stat(filePath).catch(() => null);
@@ -22,17 +17,10 @@ async function requireFile(filePath, message) {
 }
 
 async function getInferenceConfig(language) {
-    const modelName = languageModels.get(language);
-    if (!modelName) {
-        throw new UserError("Choose English, Hindi or Marathi.");
-    }
-
-    const modelPath = path.join(modelDirectory, modelName);
-    const vadPath = path.join(modelDirectory, "silero_vad.onnx");
-
+    const model = modelForLanguage(language);
     await requireFile(executable, "The TinyASR CLI is missing. Build the release executable first.");
-    await requireFile(modelPath, `Missing language model: ${modelName}.`);
-    await requireFile(vadPath, "Missing voice detection model: silero_vad.onnx.");
+    const modelPath = await requireModel(model);
+    const vadPath = await requireModel(modelById("vad"));
     return { executable, modelPath, vadPath, language };
 }
 

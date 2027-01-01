@@ -2,6 +2,15 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("tinyASR", {
     ping: () => ipcRenderer.invoke("ping"),
+    listModels: () => ipcRenderer.invoke("models:list"),
+    downloadModel: (id) => ipcRenderer.invoke("models:download", id),
+    removeModel: (id) => ipcRenderer.invoke("models:remove", id),
+    cancelModelDownload: () => ipcRenderer.invoke("models:cancel"),
+    onModelProgress: (callback) => {
+        const listener = (_event, progress) => callback(progress);
+        ipcRenderer.on("models:progress", listener);
+        return () => ipcRenderer.removeListener("models:progress", listener);
+    },
     selectAudio: () => ipcRenderer.invoke("audio:select"),
     clearAudio: () => ipcRenderer.invoke("audio:clear"),
     transcribe: (language) => ipcRenderer.invoke("audio:transcribe", language),

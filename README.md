@@ -1,6 +1,6 @@
 # TinyASR Desktop App
 
-A work-in-progress Windows desktop application for local, offline speech-to-text using TinyASR. The project aims to provide a lightweight desktop interface for recording, transcribing and exporting audio in English, Hindi and Marathi.
+A work-in-progress Windows desktop application for local, offline speech-to-text using TinyASR. The project provides a lightweight desktop interface for recording, transcribing and exporting audio using downloadable multilingual TinyASR models.
 
 ## Status
 
@@ -15,8 +15,9 @@ A work-in-progress Windows desktop application for local, offline speech-to-text
 - [x] Verify English file transcription from the desktop UI.
 - [x] Implement audio/video import and automatic format conversion (Phase 4; manual verification pending).
 - [x] Implement live microphone transcription (Phase 5; manually verified).
-- [x] Add TXT/SRT export (Phase 6; desktop verification pending).
-- [ ] Add model download management and Windows packaging.
+- [x] Add TXT/SRT export (Phase 6; manually verified).
+- [x] Add model download management (Phase 7; desktop verification pending).
+- [ ] Add Windows packaging.
 
 ## Architecture
 
@@ -32,7 +33,7 @@ The Electron main process prepares media via FFmpeg when necessary, runs the nat
 
 Requirements: Windows, Git and a stable Rust toolchain supporting Rust 2024 edition. Clone the repository recursively, or initialize its submodules with `git submodule update --init --recursive` after cloning.
 
-Download and decompress the following `.gz` files into a local `models` folder from the [official model repository](https://huggingface.co/TelegramMessenger/TinyASR/tree/main/models):
+For CLI-only development, download and decompress the following `.gz` files into a local `models` folder from the [official model repository](https://huggingface.co/TelegramMessenger/TinyASR/tree/main/models):
 
 | Archive | Decompressed file | Purpose |
 |---|---|---|
@@ -56,7 +57,7 @@ For usage and current limitations, see [the CLI documentation](cli/README.md). M
 
 ## Desktop development
 
-Install Node.js and ensure the native CLI and models above are available. From the project root:
+Install Node.js and build the native CLI above. Models can be downloaded from the desktop app or prepared manually as described above. From the project root:
 
 ```powershell
 cd desktop
@@ -71,7 +72,7 @@ cd desktop
 npm run electron
 ```
 
-In the desktop window, browse for a recording, choose the spoken language, and press **Transcribe file**. Hindi and Marathi are selectable, but recognition quality is still awaiting testing.
+In the desktop window, browse for a recording, choose the spoken language, and press **Transcribe file**. Choose any installed language pack. Recognition quality for languages beyond the manually verified English workflow is still awaiting testing.
 
 ### Phase 4: Audio and video conversion
 
@@ -138,6 +139,45 @@ Manual verification:
 
 Run the protocol and export unit tests from the project root with `node --test .\desktop\electron\transcript-export.test.cjs`. Save personal transcripts outside the repository to avoid committing them.
 
+### Phase 7: Model download and management
+
+Restart Electron and open the **Models** tab. The library contains all 37 speech packs in the pinned TinyASR engine version-10 manifest, spanning 73 base-language codes and 94 language/script/dialect options, plus the shared Silero VAD file. The catalogue and file sizes are bundled in the desktop app, so browsing does not require an internet connection.
+
+| Example pack | Included languages | Download |
+|---|---|---:|
+| English, Russian, Ukrainian | English, Russian, Ukrainian | 31.9 MiB |
+| Hindi, Marathi, Urdu | Hindi, Marathi, Urdu (including Devanagari options) | 30.4 MiB |
+| French, German | French, German | 30.8 MiB |
+| Voice activity detection (Silero VAD) | Required by all languages | 1.8 MiB |
+
+Packs group languages sharing the same model file, so installing one pack makes all of its language options available. The **Search** field matches language names, variants, codes and model filenames; filters show all, installed or available packs. File and Microphone language selectors group installed options separately from options available to download.
+
+- **Download** installs the selected unpacked model from Hugging Face. If a speech pack needs the shared voice detection model, it is installed first.
+- **Cancel download** stops the current transfer; a dependency that already finished installing remains available.
+- **Repair** replaces a damaged or unverified file only after the new download passes validation.
+- **Remove** asks for confirmation and deletes only the selected unpacked model and its verification metadata. Removing VAD disables transcription for all languages until it is reinstalled.
+- **Refresh** rechecks the local files, including changes made outside the app.
+
+The catalogue in `desktop/electron/model-catalog.json` is based on the local upstream `engine/models.json` manifest and the exact Git LFS archive sizes and SHA-256 digests published in [TinyASR's initial Hugging Face release](https://huggingface.co/TelegramMessenger/TinyASR/tree/444b8ff30da9237f4b0e9532bf483d158dde40cb/models). The app downloads from that immutable revision, rather than following a moving branch. Optional automatic language detection (TinyLID) and paragraph formatting (TinyPar) are not used by the current CLI and are not offered as speech packs.
+
+The app verifies the compressed download size and SHA-256 digest while streaming gzip decompression into a bounded temporary file. It then moves the verified model into the project-root `models/` folder. The original English, Hindi/Marathi and VAD files are recognized from their known decoded hashes; newly downloaded packs receive local verification metadata containing the decoded hash and size. These files are used to check model integrity offline during refresh and before inference. Manually copied additional model files without verification metadata will be marked for repair. No second compressed copy is saved, and previous manually downloaded `.gz` archives are left untouched. The displayed model storage total counts unpacked model files only.
+
+Both File and Microphone modes require the selected speech pack plus VAD. Model management is blocked during transcription so files cannot be removed while in use. Internet access is needed only to download or repair models; transcription and exports remain local. New upstream releases are not automatically added; catalogue updates should be reviewed alongside engine compatibility.
+
+Manual verification:
+
+1. Open Models and confirm the two previously installed language packs and VAD show Installed (about 79.5 MiB of unpacked model data).
+2. Search for French or German and download their shared pack. Verify progress, installation and that both languages appear under Installed language packs in File and Microphone.
+3. Cancel a download of another missing pack and confirm that it remains missing; retry.
+4. Transcribe representative speech with a newly installed language in both modes. Check language variants where applicable.
+5. Remove a newly downloaded pack and verify that each of its languages is unavailable until it is reinstalled. If testing shared VAD removal, keep a backup and ensure internet access.
+6. Restart the app and verify newly installed models remain available offline.
+
+Run the model-management and transcript-export tests from the project root:
+
+```powershell
+node --test desktop/electron/models.test.cjs desktop/electron/transcript-export.test.cjs
+```
 ## Development workflow
 
 Before starting a new phase, verify the current phase, review pending Git changes, commit the tested implementation, and push it to GitHub. Keep model weights, personal recordings, generated binaries, dependencies, and locally installed AI skill files out of commits.

@@ -6,6 +6,7 @@ const { audioExtensions, videoExtensions, supportedExtensions } = require("./med
 const { UserError, handleRequest } = require("./errors.cjs");
 const { LiveSession } = require("./live.cjs");
 const { createExportContent } = require("./transcript-export.cjs");
+const { modelById, inspectModel, listModels, downloadModel, removeModel } = require("./models.cjs");
 
 const appOrigin = "http://localhost:5173";
 
@@ -14,6 +15,7 @@ let selecting = false;
 let exporting = false;
 let activeTranscription = null;
 let activeLive = null;
+let activeModelOperation = null;
 let quitRequested = false;
 
 function createWindow() {
@@ -56,6 +58,7 @@ function createWindow() {
         if (!url.startsWith(`${appOrigin}/`)) event.preventDefault();
     });
     const cancelLive = () => {
+        if (activeModelOperation?.owner === contents) activeModelOperation.controller?.abort();
         if (activeLive?.owner === contents) activeLive.cancel();
     };
     contents.on("destroyed", cancelLive);
@@ -71,7 +74,7 @@ ipcMain.handle("ping", () => {
 });
 
 ipcMain.handle("audio:select", handleRequest("Could not open the file picker. Please try again.", async (event) => {
-    if (selecting || exporting || activeTranscription || activeLive) {
+    if (selecting || exporting || activeTranscription || activeLive || activeModelOperation) {
         throw new UserError("Finish the current operation first.");
     }
 
@@ -116,7 +119,7 @@ ipcMain.handle("audio:select", handleRequest("Could not open the file picker. Pl
 }));
 
 ipcMain.handle("audio:transcribe", handleRequest("Could not complete transcription. Please try again or restart TinyASR.", async (event, language) => {
-    if (selecting || exporting || activeTranscription || activeLive) {
+    if (selecting || exporting || activeTranscription || activeLive || activeModelOperation) {
         throw new UserError("Finish the current operation first.");
     }
     if (!selectedAudioPath) {
@@ -138,7 +141,7 @@ ipcMain.handle("audio:clear", handleRequest("Could not clear the recording. Plea
     if (!event.senderFrame || event.senderFrame.parent || !event.senderFrame.url.startsWith(`${appOrigin}/`)) {
         throw new UserError("Invalid clear request.");
     }
-    if (selecting || exporting || activeTranscription || activeLive) {
+    if (selecting || exporting || activeTranscription || activeLive || activeModelOperation) {
         throw new UserError("Finish the current operation first.");
     }
     selectedAudioPath = null;
@@ -149,7 +152,7 @@ ipcMain.handle("transcript:export", handleRequest("Could not save the transcript
     if (!event.senderFrame || event.senderFrame.parent || !event.senderFrame.url.startsWith(`${appOrigin}/`)) {
         throw new UserError("Invalid transcript export request.");
     }
-    if (selecting || exporting || activeTranscription || activeLive) {
+    if (selecting || exporting || activeTranscription || activeLive || activeModelOperation) {
         throw new UserError("Finish the current operation first.");
     }
     if (!payload || !["file", "live"].includes(payload.source) || !["txt", "srt"].includes(payload.format)) {
@@ -194,7 +197,7 @@ function findLive(event, id) {
 
 ipcMain.handle("live:start", handleRequest("Could not start live transcription.", async (event, id, language) => {
     verifyLiveSender(event, id);
-    if (selecting || exporting || activeTranscription || activeLive) throw new UserError("Finish the current operation first.");
+    if (selecting || exporting || activeTranscription || activeLive || activeModelOperation) throw new UserError("Finish the current operation first.");
     const session = new LiveSession(event.sender, id, (closed) => {
         if (activeLive === closed) activeLive = null;
         if (quitRequested) app.quit();
@@ -220,15 +223,88 @@ ipcMain.handle("live:cancel", handleRequest("Could not cancel live transcription
     }
 }));
 
+function verifyModelSender(event) {
+    if (!event.senderFrame || event.senderFrame.parent || !event.senderFrame.url.startsWith(`${appOrigin}/`)) {
+        throw new UserError("Invalid model management request.");
+    }
+}
+
+function requireModelIdle() {
+    if (selecting || exporting || activeTranscription || activeLive || activeModelOperation) {
+        throw new UserError("Finish the current operation first.");
+    }
+}
+
+function finishModelOperation() {
+    activeModelOperation = null;
+    if (quitRequested) app.quit();
+}
+
+ipcMain.handle("models:list", handleRequest("Could not check local models. Try refreshing the model list.", (event) => {
+    verifyModelSender(event);
+    return listModels();
+}));
+
+ipcMain.handle("models:download", handleRequest("Could not download the model. Try again.", async (event, id) => {
+    verifyModelSender(event);
+    requireModelIdle();
+    modelById(id);
+    const controller = new AbortController();
+    activeModelOperation = { owner: event.sender, controller };
+    try {
+        await downloadModel(id, {
+            signal: controller.signal,
+            onProgress: (progress) => {
+                if (!event.sender.isDestroyed()) event.sender.send("models:progress", progress);
+            }
+        });
+        return await listModels();
+    } finally {
+        finishModelOperation();
+    }
+}));
+
+ipcMain.handle("models:cancel", handleRequest("Could not cancel the model download.", (event) => {
+    verifyModelSender(event);
+    if (activeModelOperation?.owner === event.sender) activeModelOperation.controller?.abort();
+}));
+
+ipcMain.handle("models:remove", handleRequest("Could not remove the model. Check that its file is not in use.", async (event, id) => {
+    verifyModelSender(event);
+    requireModelIdle();
+    const asset = modelById(id);
+    activeModelOperation = { owner: event.sender };
+    try {
+        if ((await inspectModel(asset)).status === "missing") return await listModels();
+        const result = await dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender), {
+            type: "warning",
+            title: "Remove model",
+            message: `Remove ${asset.name}?`,
+            detail: asset.shared
+                ? "All languages need this shared model. Transcription will be unavailable until it is downloaded again."
+                : "This language pack will no longer be available offline until you download it again. Existing transcripts will not be deleted.",
+            buttons: ["Cancel", "Remove model"],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true
+        });
+        if (result.response === 1 && !event.sender.isDestroyed() && !quitRequested) await removeModel(id);
+        return await listModels();
+    } finally {
+        finishModelOperation();
+    }
+}));
+
 app.whenReady().then(createWindow);
 
 app.on("before-quit", (event) => {
-    if (activeTranscription || activeLive) {
+    if (activeTranscription || activeLive || activeModelOperation) {
         // Let the child process stop and the temporary conversion file be removed.
         event.preventDefault();
         quitRequested = true;
         activeTranscription?.abort();
         activeLive?.cancel();
+        activeModelOperation?.controller?.abort();
     }
 });
 

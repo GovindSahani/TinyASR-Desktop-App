@@ -1,0 +1,23 @@
+# Downloaded model files and temporary audio
+/models/
+*.tzf
+*.tzf.gz
+*.onnx
+*.onnx.gz
+*.wav
+*.mp3
+*.flac
+
+# Rust and Electron build output
+**/target/
+**/node_modules/
+**/dist/
+**/out/
+
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+*.log
+.vscode/
+.idea/

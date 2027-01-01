@@ -113,6 +113,18 @@
 
 .input-panel { overflow: auto; }
 
+.input-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.input-header .clear-button {
+    margin: 0;
+    padding: 5px 12px;
+}
+
 .input-panel h2, .output-header h2 {
     font-size: 19px;
     font-weight: 650;
@@ -313,4 +325,66 @@
     .input-panel { overflow: visible; }
     .app-header { gap: 12px; }
     .privacy-status { font-size: 11px; }
+}
+
+.workspace-heading {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+}
+.mode-switch {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 3px;
+    padding: 3px;
+    border: 1px solid #c8d8e1;
+    background: #e0e9ee;
+    border-radius: 9px;
+}
+.mode-switch button {
+    border: 1px solid transparent;
+    background: transparent;
+    color: #42616f;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 8px 14px;
+}
+.mode-switch button[aria-pressed="true"] {
+    border-color: #c8d8e1;
+    background: #f9fbfc;
+    color: #146a8e;
+}
+.mode-switch button:disabled:not([aria-pressed="true"]) { opacity: 0.6; }
+.microphone-source {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 10px;
+    padding: 18px 12px;
+    margin-top: 15px;
+    background: #edf4f7;
+    border: 1px solid #c8d8e1;
+    border-radius: 8px;
+}
+.mic-status { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; }
+.mic-dot { width: 8px; height: 8px; border-radius: 50%; background: #9bb7c5; }
+.is-listening .mic-dot { background: #a52d39; }
+.mic-clock { font-size: 36px; font-weight: 450; letter-spacing: 1px; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.mic-meter { display: flex; gap: 3px; width: 100%; max-width: 220px; height: 21px; }
+.mic-meter i { flex: 1; border-radius: 2px; background: #d3e1e8; }
+.mic-meter i.lit { background: #146a8e; }
+.mic-meter i.lit:nth-last-child(-n+3) { background: #a66a2c; }
+.stop-button { background: #a52d39; }
+.stop-button:hover:not(:disabled) { background: #842f35; }
+.partial-text { color: #667f8d; }
+@media (max-width: 760px) {
+    .workspace-heading { flex-direction: column; gap: 10px; }
+}
+@media (max-height: 650px) {
+    .microphone-source { padding: 12px; margin-top: 11px; gap: 7px; }
+    .mic-clock { font-size: 30px; }
 }

@@ -14,7 +14,7 @@ A work-in-progress Windows desktop application for local, offline speech-to-text
 - [x] Set up Electron, React and sandboxed IPC.
 - [x] Verify English file transcription from the desktop UI.
 - [x] Implement audio/video import and automatic format conversion (Phase 4; manual verification pending).
-- [ ] Add live microphone transcription (Phase 5).
+- [x] Implement live microphone transcription (Phase 5; manually verified).
 - [ ] Add TXT/SRT export.
 - [ ] Add model download management and Windows packaging.
 
@@ -26,7 +26,7 @@ A work-in-progress Windows desktop application for local, offline speech-to-text
 - `models/` — locally downloaded model files (not tracked in Git).
 - `scripts/` — development utilities for testing.
 
-The Electron main process prepares media via FFmpeg when necessary, runs the native inference executable, and passes progress and results to the React renderer through IPC. The CLI currently supports finished recordings only.
+The Electron main process prepares media via FFmpeg when necessary, runs the native inference executable, and passes progress and results to the React renderer through IPC. For live speech it starts a persistent TinyASR session and streams raw microphone PCM to the executable over its standard input.
 
 ## Getting started
 
@@ -100,9 +100,23 @@ ffmpeg -n -f lavfi -i color=c=black:s=320x240:r=15 -i .\cli\tests\english.wav -c
 
 Transcribe the original WAV, MP3, stereo WAV and MP4 in the desktop UI with English selected. The recognized text should be broadly consistent. Confirm that the original WAV goes directly to transcription, converted inputs show the preparing-audio stage, and a video without audio produces an informative error. Converted speech may differ slightly due to compression or resampling.
 
-### Phase 5: Live microphone transcription (planned)
+### Phase 5: Live microphone transcription
 
-Unlike file transcription, this mode will capture microphone audio continuously and feed PCM chunks to a persistent TinyASR inference session, displaying recognized text as it arrives without requiring a completed recording. The current CLI needs a streaming input mode and the desktop needs microphone capture and a streaming IPC interface. TinyASR's recognition latency and when words are finalized will depend on its inference and voice activity detection behavior.
+Rebuild the CLI with `cargo build --release --offline --manifest-path .\cli\Cargo.toml`, then restart Electron. In the app, switch to **Microphone**, select English, Hindi or Marathi, and click **Start listening**. Speak naturally after the status changes to **Listening**. The input meter responds to your voice, and provisional words appear in muted text until TinyASR commits them. Click **Stop listening** to flush the remaining audio and finalize the transcript. When the microphone is idle, **Clear** resets the transcript, timer, meter and status message without changing the selected language or file transcription.
+
+The renderer uses an AudioWorklet at 16 kHz to convert microphone samples to signed 16-bit mono PCM, forwarding roughly 200 ms chunks over the preload IPC bridge. Electron sends those chunks to one native TinyASR `Session` using the CLI's `--stream` mode. The engine reports provisional and committed words incrementally; stopping closes stdin, allowing it to finish. No audio file or FFmpeg conversion is required for this mode, and audio is not uploaded or saved. The default Windows microphone is used, and the app must be allowed to access it in Windows privacy settings.
+
+The engine uses its low-CPU streaming option. Latency and recognition accuracy depend on the device, language and voice activity detection. If the local engine cannot keep up, the app stops the session with an explanatory error rather than growing an unlimited audio queue.
+
+Manual verification:
+
+1. Start an English microphone session and check that the meter responds and text appears before stopping.
+2. Speak a short sentence and stop immediately; verify that the last words are finalized and the microphone is released.
+3. Start a second session, check that the previous transcript is cleared, and try Hindi and Marathi with the appropriate spoken language selected.
+4. Test microphone permission errors, cancellation during startup, and closing the app while listening.
+5. Switch back to **File** and confirm that a WAV or MP3 still transcribes correctly.
+
+The streaming CLI has been smoke-tested by feeding PCM from the existing English WAV sample through the live process interface. The desktop microphone workflow and Clear button have also been manually verified.
 
 ## Development workflow
 

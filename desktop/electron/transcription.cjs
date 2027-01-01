@@ -20,7 +20,7 @@ async function requireFile(filePath, message) {
     }
 }
 
-async function transcribeAudio(audioPath, language, signal, onStage = () => {}) {
+async function getInferenceConfig(language) {
     const modelName = languageModels.get(language);
     if (!modelName) {
         throw new UserError("Choose English, Hindi or Marathi.");
@@ -32,6 +32,11 @@ async function transcribeAudio(audioPath, language, signal, onStage = () => {}) 
     await requireFile(executable, "The TinyASR CLI is missing. Build the release executable first.");
     await requireFile(modelPath, `Missing language model: ${modelName}.`);
     await requireFile(vadPath, "Missing voice detection model: silero_vad.onnx.");
+    return { executable, modelPath, vadPath, language };
+}
+
+async function transcribeAudio(audioPath, language, signal, onStage = () => {}) {
+    const { modelPath, vadPath } = await getInferenceConfig(language);
     await requireFile(audioPath, "The selected media file is no longer available. Choose it again.");
 
     const started = Date.now();
@@ -62,4 +67,4 @@ async function runInference(audioPath, modelPath, vadPath, language, signal) {
     }
 }
 
-module.exports = { transcribeAudio };
+module.exports = { transcribeAudio, getInferenceConfig };

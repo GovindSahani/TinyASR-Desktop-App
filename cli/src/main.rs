@@ -6,9 +6,9 @@ use std::{
     process::ExitCode,
     time::Instant,
 };
-use tinyasr::{DEFAULT_BEAM, Models, SAMPLE_RATE, Transcription, Word};
+use tinyasr::{DEFAULT_BEAM, Event, Models, Options, SAMPLE_RATE, Session, Transcription, Word};
 
-const USAGE: &str = "Usage: tinyasr-cli <model.tzf> <silero_vad.onnx> <language> <audio.wav> [threads]\n\nAudio: 16-bit PCM WAV, mono, 16000 Hz.\nLanguage: one code supported by the model, e.g. en, hi, mr.\nThreads: optional positive integer (default: up to 4).\nTranscript is printed to stdout; diagnostics go to stderr.";
+const USAGE: &str = "Usage: tinyasr-cli <model.tzf> <silero_vad.onnx> <language> <audio.wav|--stream> [threads]\n\nAudio: 16-bit PCM WAV, mono, 16000 Hz.\n--stream: raw signed 16-bit little-endian mono PCM at 16000 Hz on stdin; close stdin to finish.\nLanguage: one code supported by the model, e.g. en, hi, mr.\nThreads: optional positive integer (default: up to 4).\nTranscript is printed to stdout; diagnostics go to stderr.";
 
 struct Wav {
     reader: BufReader<File>,
@@ -116,6 +116,93 @@ fn write_words(out: &mut impl Write, words: Vec<Word>, wrote: &mut bool) -> io::
     out.flush()
 }
 
+// Streaming stdout is a line protocol: ready, commit<TAB>text,
+// partial<TAB>text, replace<TAB>text. Partial text replaces itself;
+// commit text is appended. Preserve word joining across event boundaries.
+fn stream_text(words: impl IntoIterator<Item = Word>, wrote: &mut bool) -> String {
+    let mut text = String::new();
+    for word in words {
+        if *wrote && !word.join {
+            text.push(' ');
+        }
+        text.push_str(&word.text.replace(['\r', '\n', '\t'], " "));
+        *wrote = true;
+    }
+    text
+}
+
+fn write_events(out: &mut impl Write, events: Vec<Event>, wrote: &mut bool) -> io::Result<()> {
+    for event in events {
+        match event {
+            Event::Commit(words) => writeln!(out, "commit\t{}", stream_text(words, wrote))?,
+            Event::Partial { open, tail } => {
+                let mut partial_wrote = *wrote;
+                writeln!(
+                    out,
+                    "partial\t{}",
+                    stream_text(open.into_iter().chain(tail), &mut partial_wrote)
+                )?;
+            }
+            Event::Replace(words) => {
+                *wrote = false;
+                writeln!(out, "replace\t{}", stream_text(words, wrote))?;
+            }
+            Event::Eou { .. } => {}
+        }
+    }
+    out.flush()
+}
+
+fn stream(models: &Models, lang: &str) -> Result<(), String> {
+    let mut session = Session::new(
+        models,
+        lang,
+        Options {
+            low_cpu: true,
+            ..Options::default()
+        },
+    )?;
+    let mut input = io::stdin().lock();
+    let mut out = io::stdout().lock();
+    writeln!(out, "ready")
+        .and_then(|_| out.flush())
+        .map_err(|e| e.to_string())?;
+    let mut bytes = [0u8; 6400]; // 200 ms of 16 kHz mono PCM
+    let mut wrote = false;
+    loop {
+        // A pipe read can split a sample. Accumulate each block, including
+        // the shorter final block, rather than discarding an odd byte.
+        let mut count = 0;
+        while count < bytes.len() {
+            match input.read(&mut bytes[count..]) {
+                Ok(0) => break,
+                Ok(n) => count += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(format!("PCM read failed: {e}")),
+            }
+        }
+        if count % 2 != 0 {
+            return Err("Incomplete 16-bit PCM sample.".into());
+        }
+        if count != 0 {
+            let samples: Vec<f32> = bytes[..count]
+                .chunks_exact(2)
+                .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
+                .collect();
+            write_events(&mut out, session.push(&samples), &mut wrote)
+                .map_err(|e| e.to_string())?;
+        }
+        if count < bytes.len() {
+            break;
+        }
+    }
+    write_events(&mut out, session.finish(), &mut wrote).map_err(|e| e.to_string())?;
+    writeln!(out, "partial\t")
+        .and_then(|_| out.flush())
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -134,13 +221,22 @@ fn run() -> Result<(), String> {
             .ok_or("Threads must be a positive integer.")?,
         None => std::thread::available_parallelism().map_or(1, |n| n.get().min(4)),
     };
-    let mut wav = Wav::open(Path::new(&args[3]))?;
-    let duration = wav.remaining as f64 / 2.0 / f64::from(SAMPLE_RATE);
+    let streaming = args[3] == "--stream";
+    let wav = if streaming {
+        None
+    } else {
+        Some(Wav::open(Path::new(&args[3]))?)
+    };
     let started = Instant::now();
     eprintln!("Loading TinyASR model...");
     let mut models =
         Models::load_file(&args[0], &args[1]).map_err(|e| format!("Model load failed: {e}"))?;
     models.set_threads(threads);
+    if streaming {
+        return stream(&models, lang);
+    }
+    let mut wav = wav.expect("file mode has a WAV reader");
+    let duration = wav.remaining as f64 / 2.0 / f64::from(SAMPLE_RATE);
     let mut transcription = Transcription::new(&models, lang, DEFAULT_BEAM)?;
     eprintln!(
         "Transcribing {duration:.2}s of audio in {} using {threads} thread(s)...",

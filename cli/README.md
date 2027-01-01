@@ -23,10 +23,23 @@ Generate the sample locally from the project root with `.\scripts\make-test-audi
 ## Usage
 
 ```text
-tinyasr-cli <model.tzf> <silero_vad.onnx> <language> <audio.wav> [threads]
+tinyasr-cli <model.tzf> <silero_vad.onnx> <language> <audio.wav|--stream> [threads]
 ```
 
 Select `en-ru-uk.tzf` for English (`en`), or `hi-mr-ur.tzf` for Hindi (`hi`), Marathi (`mr`) and their supported script variants. The language code is passed explicitly; there is no automatic language detection in this version.
 
-Input must be 16-bit PCM mono WAV at 16,000 Hz. Convert other audio formats before passing them to the CLI. An optional positive thread count defaults to at most four logical CPUs. Plain transcript text goes to stdout; status and errors go to stderr. This enables a future Electron main process to spawn the executable and capture its output without mixing diagnostics with the transcript.
+For file mode, input must be 16-bit PCM mono WAV at 16,000 Hz. Convert other audio formats before passing them to the CLI. An optional positive thread count defaults to at most four logical CPUs. Plain transcript text goes to stdout; status and errors go to stderr.
+
+## Streaming mode
+
+Pass `--stream` instead of the WAV path. Send raw signed 16-bit little-endian, 16 kHz mono PCM (no WAV header) on stdin. The executable keeps the model and its streaming session loaded for the duration of the microphone session. Close stdin to flush the last words and terminate normally.
+
+Stdout uses a line-based protocol (event type and text separated by a tab):
+
+- `ready` — model and session loaded; PCM input can begin.
+- `commit` — append finalized text, preserving its leading space if present.
+- `partial` — replace the previous provisional text; an empty value clears it.
+- `replace` — replace all finalized text if the engine requests it.
+
+Diagnostics remain on stderr. Electron consumes this protocol and displays finalized and provisional speech separately.
 

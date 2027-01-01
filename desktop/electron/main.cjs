@@ -4,10 +4,14 @@ const path = require("node:path");
 const { transcribeAudio } = require("./transcription.cjs");
 const { audioExtensions, videoExtensions, supportedExtensions } = require("./media.cjs");
 const { UserError, handleRequest } = require("./errors.cjs");
+const { LiveSession } = require("./live.cjs");
+
+const appOrigin = "http://localhost:5173";
 
 let selectedAudioPath = null;
 let selecting = false;
 let activeTranscription = null;
+let activeLive = null;
 let quitRequested = false;
 
 function createWindow() {
@@ -32,7 +36,32 @@ function createWindow() {
         }
     });
 
-    window.loadURL("http://localhost:5173");
+    const contents = window.webContents;
+    const trusted = (candidate) => candidate === contents && !candidate.isDestroyed() && candidate.getURL().startsWith(`${appOrigin}/`);
+    const microphoneAllowed = (candidate) => trusted(candidate) && activeLive?.owner === candidate && activeLive.ready && !activeLive.cancelled;
+    // Only this local application may request microphone access; not camera,
+    // screen sharing or external pages.
+    contents.session.setPermissionCheckHandler((candidate, permission, origin, details) =>
+        Boolean(microphoneAllowed(candidate) && (origin === appOrigin || origin === `${appOrigin}/`) && details.isMainFrame && permission === "media" && details.mediaType === "audio")
+    );
+    contents.session.setPermissionRequestHandler((candidate, permission, callback, details) => {
+        callback(Boolean(microphoneAllowed(candidate) && permission === "media" && details.isMainFrame &&
+            details.requestingUrl?.startsWith(`${appOrigin}/`) &&
+            details.mediaTypes?.length === 1 && details.mediaTypes[0] === "audio"));
+    });
+    contents.setWindowOpenHandler(() => ({ action: "deny" }));
+    contents.on("will-navigate", (event, url) => {
+        if (!url.startsWith(`${appOrigin}/`)) event.preventDefault();
+    });
+    const cancelLive = () => {
+        if (activeLive?.owner === contents) activeLive.cancel();
+    };
+    contents.on("destroyed", cancelLive);
+    contents.on("render-process-gone", cancelLive);
+    contents.on("did-start-navigation", (event) => {
+        if (event.isMainFrame && !event.isInPlace) cancelLive();
+    });
+    window.loadURL(appOrigin);
 }
 
 ipcMain.handle("ping", () => {
@@ -40,7 +69,7 @@ ipcMain.handle("ping", () => {
 });
 
 ipcMain.handle("audio:select", handleRequest("Could not open the file picker. Please try again.", async (event) => {
-    if (selecting || activeTranscription) {
+    if (selecting || activeTranscription || activeLive) {
         throw new UserError("Finish the current operation first.");
     }
 
@@ -85,7 +114,7 @@ ipcMain.handle("audio:select", handleRequest("Could not open the file picker. Pl
 }));
 
 ipcMain.handle("audio:transcribe", handleRequest("Could not complete transcription. Please try again or restart TinyASR.", async (event, language) => {
-    if (selecting || activeTranscription) {
+    if (selecting || activeTranscription || activeLive) {
         throw new UserError("Finish the current operation first.");
     }
     if (!selectedAudioPath) {
@@ -103,14 +132,56 @@ ipcMain.handle("audio:transcribe", handleRequest("Could not complete transcripti
     }
 }));
 
+function verifyLiveSender(event, id) {
+    if (!event.senderFrame || event.senderFrame.parent || !event.senderFrame.url.startsWith(`${appOrigin}/`) ||
+        typeof id !== "string" || !/^[a-f0-9-]{36}$/i.test(id)) {
+        throw new UserError("Invalid microphone session request.");
+    }
+}
+
+function findLive(event, id) {
+    verifyLiveSender(event, id);
+    if (activeLive?.id !== id || activeLive.owner !== event.sender) throw new UserError("The microphone session has ended.");
+    return activeLive;
+}
+
+ipcMain.handle("live:start", handleRequest("Could not start live transcription.", async (event, id, language) => {
+    verifyLiveSender(event, id);
+    if (selecting || activeTranscription || activeLive) throw new UserError("Finish the current operation first.");
+    const session = new LiveSession(event.sender, id, (closed) => {
+        if (activeLive === closed) activeLive = null;
+        if (quitRequested) app.quit();
+    });
+    activeLive = session;
+    try {
+        await session.start(language);
+    } catch (error) {
+        session.cancel();
+        await session.closed;
+        throw error;
+    }
+}));
+
+ipcMain.handle("live:chunk", handleRequest("Could not send microphone audio.", (event, id, pcm) => findLive(event, id).write(pcm)));
+ipcMain.handle("live:stop", handleRequest("Could not finish live transcription.", (event, id) => findLive(event, id).stop()));
+ipcMain.handle("live:cancel", handleRequest("Could not cancel live transcription.", async (event, id) => {
+    verifyLiveSender(event, id);
+    if (activeLive?.id === id && activeLive.owner === event.sender) {
+        const session = activeLive;
+        session.cancel();
+        await session.closed;
+    }
+}));
+
 app.whenReady().then(createWindow);
 
 app.on("before-quit", (event) => {
-    if (activeTranscription) {
+    if (activeTranscription || activeLive) {
         // Let the child process stop and the temporary conversion file be removed.
         event.preventDefault();
         quitRequested = true;
-        activeTranscription.abort();
+        activeTranscription?.abort();
+        activeLive?.cancel();
     }
 });
 

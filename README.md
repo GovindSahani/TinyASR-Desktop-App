@@ -4,7 +4,7 @@ A work-in-progress Windows desktop application for local, offline speech-to-text
 
 ## Status
 
-**Phase 1: Native inference prototype**
+**Project milestones**
 
 - [x] Compile TinyASR's Rust inference library.
 - [x] Load downloaded model files and Silero VAD.
@@ -13,7 +13,9 @@ A work-in-progress Windows desktop application for local, offline speech-to-text
 - [ ] Verify Hindi and Marathi transcription with representative speech.
 - [x] Set up Electron, React and sandboxed IPC.
 - [x] Verify English file transcription from the desktop UI.
-- [ ] Add microphone streaming, audio/video import and TXT/SRT export.
+- [x] Implement audio/video import and automatic format conversion (Phase 4; manual verification pending).
+- [ ] Add live microphone transcription (Phase 5).
+- [ ] Add TXT/SRT export.
 - [ ] Add model download management and Windows packaging.
 
 ## Architecture
@@ -24,7 +26,7 @@ A work-in-progress Windows desktop application for local, offline speech-to-text
 - `models/` — locally downloaded model files (not tracked in Git).
 - `scripts/` — development utilities for testing.
 
-The Electron main process runs the native inference executable and passes results to a React renderer through IPC. The CLI currently supports finished recordings only.
+The Electron main process prepares media via FFmpeg when necessary, runs the native inference executable, and passes progress and results to the React renderer through IPC. The CLI currently supports finished recordings only.
 
 ## Getting started
 
@@ -69,7 +71,38 @@ cd desktop
 npm run electron
 ```
 
-In the desktop window, browse for `cli/tests/english.wav`, choose English, and press **Transcribe audio**. The file transcription interface currently accepts 16-bit PCM mono WAV at 16 kHz. Other formats, recording, and exports are not yet implemented. Hindi and Marathi are selectable, but recognition quality is still awaiting testing.
+In the desktop window, browse for a recording, choose the spoken language, and press **Transcribe file**. Hindi and Marathi are selectable, but recognition quality is still awaiting testing.
+
+### Phase 4: Audio and video conversion
+
+Install FFmpeg for formats other than compatible WAV recordings. In PowerShell:
+
+```powershell
+winget install --id Gyan.FFmpeg -e
+```
+
+Restart the terminal and Electron after installation, and check that `ffmpeg -version` works. Alternatively, set the `TINYASR_FFMPEG_PATH` environment variable to the full path of `ffmpeg.exe` before launching Electron.
+
+Supported file extensions:
+
+- Audio: WAV, MP3, M4A, AAC, FLAC, OGG, OPUS, WMA, AIFF, AIF.
+- Video: MP4, MKV, MOV, WEBM, AVI, M4V, MPEG, MPG, 3GP.
+
+Actual decoding support depends on the installed FFmpeg build and the file codecs. A file must contain an audio track. If the selected WAV is already compatible (16-bit PCM, mono, 16 kHz), the app passes it directly to TinyASR without needing FFmpeg. Otherwise, FFmpeg decodes the first audio track to a temporary WAV in the required format. No network input protocols are enabled for conversion. The original file is not modified, and the app attempts to remove the temporary WAV after use, including when transcription fails. The reported processing time includes conversion.
+
+To verify Phase 4, create additional test recordings from the existing speech sample (run these from the project root after installing FFmpeg):
+
+```powershell
+ffmpeg -n -i .\cli\tests\english.wav .\cli\tests\english.mp3
+ffmpeg -n -i .\cli\tests\english.wav -ar 44100 -ac 2 .\cli\tests\english-stereo.wav
+ffmpeg -n -f lavfi -i color=c=black:s=320x240:r=15 -i .\cli\tests\english.wav -c:v libx264 -c:a aac -shortest .\cli\tests\english.mp4
+```
+
+Transcribe the original WAV, MP3, stereo WAV and MP4 in the desktop UI with English selected. The recognized text should be broadly consistent. Confirm that the original WAV goes directly to transcription, converted inputs show the preparing-audio stage, and a video without audio produces an informative error. Converted speech may differ slightly due to compression or resampling.
+
+### Phase 5: Live microphone transcription (planned)
+
+Unlike file transcription, this mode will capture microphone audio continuously and feed PCM chunks to a persistent TinyASR inference session, displaying recognized text as it arrives without requiring a completed recording. The current CLI needs a streaming input mode and the desktop needs microphone capture and a streaming IPC interface. TinyASR's recognition latency and when words are finalized will depend on its inference and voice activity detection behavior.
 
 ## Development workflow
 

@@ -1,9 +1,9 @@
-const { execFile } = require("node:child_process");
 const { stat } = require("node:fs/promises");
 const path = require("node:path");
-const { promisify } = require("node:util");
+const { withPreparedAudio } = require("./media.cjs");
+const { runLocalProcess } = require("./local-process.cjs");
+const { UserError } = require("./errors.cjs");
 
-const execFileAsync = promisify(execFile);
 const projectRoot = path.resolve(__dirname, "..", "..");
 const executable = path.join(projectRoot, "cli", "target", "release", "tinyasr-cli.exe");
 const modelDirectory = path.join(projectRoot, "models");
@@ -16,14 +16,14 @@ const languageModels = new Map([
 async function requireFile(filePath, message) {
     const info = await stat(filePath).catch(() => null);
     if (!info?.isFile()) {
-        throw new Error(message);
+        throw new UserError(message);
     }
 }
 
-async function transcribeAudio(audioPath, language, signal) {
+async function transcribeAudio(audioPath, language, signal, onStage = () => {}) {
     const modelName = languageModels.get(language);
     if (!modelName) {
-        throw new Error("Choose English, Hindi or Marathi.");
+        throw new UserError("Choose English, Hindi or Marathi.");
     }
 
     const modelPath = path.join(modelDirectory, modelName);
@@ -32,13 +32,19 @@ async function transcribeAudio(audioPath, language, signal) {
     await requireFile(executable, "The TinyASR CLI is missing. Build the release executable first.");
     await requireFile(modelPath, `Missing language model: ${modelName}.`);
     await requireFile(vadPath, "Missing voice detection model: silero_vad.onnx.");
-    await requireFile(audioPath, "The selected audio file is no longer available. Choose it again.");
+    await requireFile(audioPath, "The selected media file is no longer available. Choose it again.");
 
     const started = Date.now();
+    const text = await withPreparedAudio(audioPath, signal, onStage, (wavPath) =>
+        runInference(wavPath, modelPath, vadPath, language, signal)
+    );
+    return { text, elapsedSeconds: (Date.now() - started) / 1000 };
+}
 
+async function runInference(audioPath, modelPath, vadPath, language, signal) {
     try {
         // Pass arguments separately: no shell or command string is needed.
-        const { stdout } = await execFileAsync(
+        const { stdout } = await runLocalProcess(
             executable,
             [modelPath, vadPath, language, audioPath],
             {
@@ -49,14 +55,10 @@ async function transcribeAudio(audioPath, language, signal) {
             }
         );
 
-        return {
-            text: stdout.trim(),
-            elapsedSeconds: (Date.now() - started) / 1000
-        };
+        return stdout.trim();
     } catch (error) {
-        const details = error.stderr?.trim().split(/\r?\n/).filter(Boolean);
-        const reason = details?.at(-1) || error.message;
-        throw new Error(`Transcription failed: ${reason}`);
+        if (signal?.aborted) throw new UserError("Transcription cancelled.");
+        throw new UserError("TinyASR could not transcribe this recording. Try another file or restart the application.", { cause: error });
     }
 }
 

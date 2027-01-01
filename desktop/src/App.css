@@ -22,7 +22,7 @@
     gap: 12px;
     font-size: 22px;
     font-weight: 650;
-    letter-spacing: -0.6px;
+    letter-spacing: -0.35px;
 }
 
 .brand-mark, .signal {
@@ -82,7 +82,7 @@
 .workspace-heading h1 {
     font-size: clamp(28px, 3.2vw, 36px);
     font-weight: 650;
-    letter-spacing: -1.6px;
+    letter-spacing: -0.9px;
     line-height: 1.12;
     margin-bottom: 8px;
 }
@@ -116,7 +116,7 @@
 .input-panel h2, .output-header h2 {
     font-size: 19px;
     font-weight: 650;
-    letter-spacing: -0.4px;
+    letter-spacing: -0.15px;
 }
 
 .file-picker {
@@ -193,15 +193,35 @@
 .secondary-button:disabled { opacity: 0.65; }
 
 .error-message {
-    color: #8a282c;
-    background: #faeeee;
-    border-left: 3px solid #b74e51;
-    padding: 10px 12px;
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    color: #842f35;
+    background: #fdf4f4;
+    border: 1px solid #ebcfd1;
+    border-radius: 8px;
+    padding: 12px;
     font-size: 13px;
     line-height: 1.5;
     overflow-wrap: anywhere;
     margin-top: 14px;
 }
+
+.error-icon {
+    display: grid;
+    place-items: center;
+    width: 17px;
+    height: 17px;
+    flex: 0 0 17px;
+    border: 1.5px solid currentColor;
+    border-radius: 50%;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1;
+    margin-top: 1px;
+}
+
+.error-message p { min-width: 0; }
 
 .output-panel {
     display: flex;

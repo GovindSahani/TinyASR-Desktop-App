@@ -1,5 +1,8 @@
 :root {
-    font-family: "Segoe UI", system-ui, "Nirmala UI", sans-serif;
+    /* A technical, DIN-inspired face for the desktop interface, with
+       Devanagari support for Hindi and Marathi transcripts. */
+    font-family: "Bahnschrift", "Nirmala UI", "Segoe UI", sans-serif;
+    font-weight: 400;
     color: #182e40;
     background: #eaf0f3;
     font-synthesis: none;

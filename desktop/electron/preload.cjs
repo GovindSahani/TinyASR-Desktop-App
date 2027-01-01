@@ -3,7 +3,9 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("tinyASR", {
     ping: () => ipcRenderer.invoke("ping"),
     selectAudio: () => ipcRenderer.invoke("audio:select"),
+    clearAudio: () => ipcRenderer.invoke("audio:clear"),
     transcribe: (language) => ipcRenderer.invoke("audio:transcribe", language),
+    exportTranscript: (payload) => ipcRenderer.invoke("transcript:export", payload),
     startLive: (id, language) => ipcRenderer.invoke("live:start", id, language),
     sendLiveAudio: (id, pcm) => ipcRenderer.invoke("live:chunk", id, pcm),
     stopLive: (id) => ipcRenderer.invoke("live:stop", id),

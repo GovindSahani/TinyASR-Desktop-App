@@ -15,7 +15,7 @@ A work-in-progress Windows desktop application for local, offline speech-to-text
 - [x] Verify English file transcription from the desktop UI.
 - [x] Implement audio/video import and automatic format conversion (Phase 4; manual verification pending).
 - [x] Implement live microphone transcription (Phase 5; manually verified).
-- [ ] Add TXT/SRT export.
+- [x] Add TXT/SRT export (Phase 6; desktop verification pending).
 - [ ] Add model download management and Windows packaging.
 
 ## Architecture
@@ -117,6 +117,26 @@ Manual verification:
 5. Switch back to **File** and confirm that a WAV or MP3 still transcribes correctly.
 
 The streaming CLI has been smoke-tested by feeding PCM from the existing English WAV sample through the live process interface. The desktop microphone workflow and Clear button have also been manually verified.
+
+### Phase 6: Transcript export
+
+Rebuild the CLI with `cargo build --release --offline --manifest-path .\cli\Cargo.toml` and restart Electron. After a file is transcribed, or after clicking **Stop listening** and waiting for a microphone session to finish, use **Export TXT** or **Export SRT** in the transcript panel. Choose a location in the Windows Save As dialog. Cancelling the dialog leaves the transcript untouched. Exports are UTF-8 and remain local; the original media is not modified.
+
+- TXT contains the complete finalized transcript as plain text.
+- SRT contains numbered subtitle cues constructed from TinyASR's word-level timestamps (seconds from the beginning of the recording), grouped at sentence boundaries, pauses and readable lengths. Timing accuracy depends on the model; it is not a forced alignment with the original recording.
+- For live sessions timestamps are relative to the captured microphone audio, not the wall clock. The app does not save a microphone recording.
+
+Export is disabled until there is a completed, nonempty transcript. The **Clear** button in either mode resets that mode's transcript and timings, leaving the selected language and other mode untouched. In File mode it also clears the selected recording without deleting the original file or any exported transcripts.
+
+Manual verification:
+
+1. Transcribe an audio file, export TXT, and open the saved file. Compare it with the transcript in the app.
+2. Export SRT from an audio/video file; open it in a media player alongside the original recording and check synchronization.
+3. Repeat with a completed microphone session. Check that both export buttons are disabled while listening and after clearing.
+4. Cancel a Save As dialog and confirm that the transcript remains visible and export is still available.
+5. Try Hindi or Marathi and confirm that the exported files preserve Devanagari text.
+
+Run the protocol and export unit tests from the project root with `node --test .\desktop\electron\transcript-export.test.cjs`. Save personal transcripts outside the repository to avoid committing them.
 
 ## Development workflow
 

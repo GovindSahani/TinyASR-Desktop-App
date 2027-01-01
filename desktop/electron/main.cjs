@@ -1,15 +1,17 @@
 const { app, BrowserWindow, dialog, ipcMain, screen } = require("electron");
-const { stat } = require("node:fs/promises");
+const { stat, writeFile } = require("node:fs/promises");
 const path = require("node:path");
 const { transcribeAudio } = require("./transcription.cjs");
 const { audioExtensions, videoExtensions, supportedExtensions } = require("./media.cjs");
 const { UserError, handleRequest } = require("./errors.cjs");
 const { LiveSession } = require("./live.cjs");
+const { createExportContent } = require("./transcript-export.cjs");
 
 const appOrigin = "http://localhost:5173";
 
 let selectedAudioPath = null;
 let selecting = false;
+let exporting = false;
 let activeTranscription = null;
 let activeLive = null;
 let quitRequested = false;
@@ -69,7 +71,7 @@ ipcMain.handle("ping", () => {
 });
 
 ipcMain.handle("audio:select", handleRequest("Could not open the file picker. Please try again.", async (event) => {
-    if (selecting || activeTranscription || activeLive) {
+    if (selecting || exporting || activeTranscription || activeLive) {
         throw new UserError("Finish the current operation first.");
     }
 
@@ -114,7 +116,7 @@ ipcMain.handle("audio:select", handleRequest("Could not open the file picker. Pl
 }));
 
 ipcMain.handle("audio:transcribe", handleRequest("Could not complete transcription. Please try again or restart TinyASR.", async (event, language) => {
-    if (selecting || activeTranscription || activeLive) {
+    if (selecting || exporting || activeTranscription || activeLive) {
         throw new UserError("Finish the current operation first.");
     }
     if (!selectedAudioPath) {
@@ -129,6 +131,51 @@ ipcMain.handle("audio:transcribe", handleRequest("Could not complete transcripti
     } finally {
         activeTranscription = null;
         if (quitRequested) app.quit();
+    }
+}));
+
+ipcMain.handle("audio:clear", handleRequest("Could not clear the recording. Please try again.", (event) => {
+    if (!event.senderFrame || event.senderFrame.parent || !event.senderFrame.url.startsWith(`${appOrigin}/`)) {
+        throw new UserError("Invalid clear request.");
+    }
+    if (selecting || exporting || activeTranscription || activeLive) {
+        throw new UserError("Finish the current operation first.");
+    }
+    selectedAudioPath = null;
+    return null;
+}));
+
+ipcMain.handle("transcript:export", handleRequest("Could not save the transcript. Choose another location and try again.", async (event, payload) => {
+    if (!event.senderFrame || event.senderFrame.parent || !event.senderFrame.url.startsWith(`${appOrigin}/`)) {
+        throw new UserError("Invalid transcript export request.");
+    }
+    if (selecting || exporting || activeTranscription || activeLive) {
+        throw new UserError("Finish the current operation first.");
+    }
+    if (!payload || !["file", "live"].includes(payload.source) || !["txt", "srt"].includes(payload.format)) {
+        throw new UserError("Choose a valid transcript export format.");
+    }
+    const { format, source } = payload;
+    const content = createExportContent(payload);
+    // File paths are chosen by the user in a native dialog, never provided by the renderer.
+    const name = source === "file" && selectedAudioPath
+        ? path.parse(selectedAudioPath).name
+        : "microphone-transcript";
+    exporting = true;
+    try {
+        const result = await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
+            title: `Export transcript as ${format.toUpperCase()}`,
+            defaultPath: path.join(app.getPath("documents"), `${name}.${format}`),
+            filters: [{ name: format === "txt" ? "Text document" : "SubRip subtitles", extensions: [format] }]
+        });
+        if (result.canceled || !result.filePath) return null;
+        if (path.extname(result.filePath).toLowerCase() !== `.${format}`) {
+            throw new UserError(`Use a .${format} filename to save this transcript.`);
+        }
+        await writeFile(result.filePath, content, "utf8");
+        return { name: path.basename(result.filePath) };
+    } finally {
+        exporting = false;
     }
 }));
 
@@ -147,7 +194,7 @@ function findLive(event, id) {
 
 ipcMain.handle("live:start", handleRequest("Could not start live transcription.", async (event, id, language) => {
     verifyLiveSender(event, id);
-    if (selecting || activeTranscription || activeLive) throw new UserError("Finish the current operation first.");
+    if (selecting || exporting || activeTranscription || activeLive) throw new UserError("Finish the current operation first.");
     const session = new LiveSession(event.sender, id, (closed) => {
         if (activeLive === closed) activeLive = null;
         if (quitRequested) app.quit();

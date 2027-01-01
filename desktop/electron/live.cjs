@@ -2,6 +2,7 @@ const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { UserError } = require("./errors.cjs");
 const { getInferenceConfig } = require("./transcription.cjs");
+const { parseWordEvent, formatWords } = require("./timed-words.cjs");
 
 // One child process and one native inference session per microphone recording.
 class LiveSession {
@@ -17,19 +18,20 @@ class LiveSession {
         this.writing = false;
         this.error = null;
         this.diagnostics = "";
+        this.hasWords = false;
         this.closed = new Promise((resolve) => { this.resolveClosed = resolve; });
     }
 
-    send(type, text) {
+    send(type, text, words) {
         if (!this.owner.isDestroyed()) {
-            this.owner.send("live:event", { id: this.id, type, text });
+            this.owner.send("live:event", { id: this.id, type, text, words });
         }
     }
 
     async start(language) {
         const { executable, modelPath, vadPath } = await getInferenceConfig(language);
         if (this.finished || this.cancelled) throw new UserError("Live transcription cancelled.");
-        const child = spawn(executable, [modelPath, vadPath, language, "--stream"], {
+        const child = spawn(executable, [modelPath, vadPath, language, "--stream", "--timed"], {
             windowsHide: true,
             stdio: ["pipe", "pipe", "pipe"]
         });
@@ -59,15 +61,24 @@ class LiveSession {
         const ready = new Promise((resolve) => {
             lines.on("line", (line) => {
                 if (this.cancelled) return;
-                if (line === "ready" && !this.ready) {
+                if (line === "ready\twords-v1" && !this.ready) {
                     this.ready = true;
                     resolve(true);
                     return;
                 }
-                const separator = line.indexOf("\t");
-                const type = line.slice(0, separator);
-                if (this.ready && separator >= 0 && ["commit", "partial", "replace"].includes(type)) {
-                    this.send(type, line.slice(separator + 1));
+                if (!this.ready) {
+                    this.fail("Rebuild the TinyASR CLI to enable transcript exports.");
+                    return;
+                }
+                try {
+                    const { type, words } = parseWordEvent(line);
+                    if (type === "replace") this.hasWords = false;
+                    const text = formatWords(words, this.hasWords);
+                    if (type !== "partial" && words.length) this.hasWords = true;
+                    this.send(type, text, type === "partial" ? undefined : words);
+                } catch (error) {
+                    console.error("Invalid live transcription event:", error);
+                    this.fail("TinyASR returned invalid transcript data. Rebuild the CLI and try again.");
                 }
             });
         });

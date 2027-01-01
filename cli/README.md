@@ -23,7 +23,7 @@ Generate the sample locally from the project root with `.\scripts\make-test-audi
 ## Usage
 
 ```text
-tinyasr-cli <model.tzf> <silero_vad.onnx> <language> <audio.wav|--stream> [threads]
+tinyasr-cli <model.tzf> <silero_vad.onnx> <language> <audio.wav|--stream> [threads] [--timed]
 ```
 
 Select `en-ru-uk.tzf` for English (`en`), or `hi-mr-ur.tzf` for Hindi (`hi`), Marathi (`mr`) and their supported script variants. The language code is passed explicitly; there is no automatic language detection in this version.
@@ -41,5 +41,11 @@ Stdout uses a line-based protocol (event type and text separated by a tab):
 - `partial` — replace the previous provisional text; an empty value clears it.
 - `replace` — replace all finalized text if the engine requests it.
 
-Diagnostics remain on stderr. Electron consumes this protocol and displays finalized and provisional speech separately.
+Diagnostics remain on stderr.
+
+## Timed output for desktop export
+
+Add `--timed` as the final argument to either mode. Electron uses this mode to retain the engine's word timings for SRT export. The default plain-text and streaming protocols remain available when the flag is omitted.
+
+The timed protocol starts with `words-v1` in WAV mode or `ready<TAB>words-v1` in streaming mode. Each subsequent line contains an event (`commit`, `partial` or `replace`) followed by zero or more groups of four tab-separated fields: start (seconds from start of audio), end (seconds), join (0 or 1), and word text. Backslashes, carriage returns, newlines and tabs in word text are escaped as `\\`, `\r`, `\n` and `\t` respectively, preserving paragraph breaks. File mode emits only commit events; stream mode retains the semantics described above. An empty event has no trailing fields.
 

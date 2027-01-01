@@ -45,19 +45,24 @@ function App() {
     const [error, setError] = useState("");
     const [liveError, setLiveError] = useState("");
     const [liveStatus, setLiveStatus] = useState("idle");
-    const [liveTranscript, setLiveTranscript] = useState({ final: "", partial: "" });
+    const [liveTranscript, setLiveTranscript] = useState({ final: "", partial: "", words: [] });
     const [liveFinished, setLiveFinished] = useState(false);
     const [liveLevel, setLiveLevel] = useState(0);
     const [liveSeconds, setLiveSeconds] = useState(0);
+    const [exportFeedback, setExportFeedback] = useState(null);
     const controller = useRef(null);
     const liveOutput = useRef(null);
     const followLiveOutput = useRef(true);
     const live = mode === "live";
     const liveBusy = liveStatus !== "idle";
     const listening = liveStatus === "listening";
-    const canClearLive = !liveBusy && Boolean(liveTranscript.final || liveTranscript.partial || liveSeconds || liveLevel || liveError || liveFinished);
+    const canClearLive = !liveBusy && operation === null && Boolean(liveTranscript.final || liveTranscript.partial || liveSeconds || liveLevel || liveError || liveFinished);
     const busy = operation !== null || liveBusy;
+    const canClearFile = !busy && Boolean(audio || result || error || exportFeedback);
     const transcribing = operation === "transcribing";
+    const exportText = live ? liveTranscript.final : result?.text;
+    const exportWords = live ? liveTranscript.words : result?.words;
+    const canExport = !busy && Boolean(exportText?.trim()) && (!live || liveFinished);
     const currentStage = processingStages[stage] || processingStages.preparing;
 
     useEffect(() => {
@@ -74,7 +79,8 @@ function App() {
 
     function resetLive() {
         setLiveError("");
-        setLiveTranscript({ final: "", partial: "" });
+        setLiveTranscript({ final: "", partial: "", words: [] });
+        setExportFeedback(null);
         setLiveFinished(false);
         setLiveSeconds(0);
         followLiveOutput.current = true;
@@ -86,9 +92,9 @@ function App() {
         setLiveStatus("loading");
         const session = new LiveController({
             onStatus: setLiveStatus,
-            onUpdate: ({ type, text }) => setLiveTranscript((previous) => {
-                if (type === "commit") return { final: previous.final + text, partial: "" };
-                if (type === "replace") return { final: text, partial: "" };
+            onUpdate: ({ type, text, words }) => setLiveTranscript((previous) => {
+                if (type === "commit") return { final: previous.final + text, partial: "", words: [...previous.words, ...words] };
+                if (type === "replace") return { final: text, partial: "", words };
                 if (type === "partial") return { ...previous, partial: text };
                 return previous;
             }),
@@ -119,6 +125,7 @@ function App() {
     async function selectAudio() {
         setOperation("selecting");
         setError("");
+        setExportFeedback(null);
         try {
             const response = await request((api) => api.selectAudio());
             if (!response.ok) {
@@ -132,11 +139,31 @@ function App() {
         }
     }
 
+    async function resetFile() {
+        if (!canClearFile) return;
+        setOperation("clearing");
+        try {
+            const response = await request((api) => api.clearAudio());
+            if (!response.ok) {
+                setError(response.error);
+                return;
+            }
+            setAudio(null);
+            setResult(null);
+            setStage("preparing");
+            setError("");
+            setExportFeedback(null);
+        } finally {
+            setOperation(null);
+        }
+    }
+
     async function transcribe() {
         setOperation("transcribing");
         setStage("preparing");
         setResult(null);
         setError("");
+        setExportFeedback(null);
         try {
             const response = await request((api) => api.transcribe(language));
             if (response.ok) {
@@ -147,6 +174,29 @@ function App() {
         } finally {
             setOperation(null);
         }
+    }
+
+    async function exportTranscript(format) {
+        if (!canExport) return;
+        setOperation(`exporting-${format}`);
+        setExportFeedback(null);
+        try {
+            const response = await request((api) => api.exportTranscript({
+                source: mode,
+                format,
+                text: exportText,
+                words: format === "srt" ? exportWords : undefined
+            }));
+            if (!response.ok) setExportFeedback({ error: true, message: response.error });
+            else if (response.data) setExportFeedback({ error: false, message: `Saved ${response.data.name}` });
+        } finally {
+            setOperation(null);
+        }
+    }
+
+    function changeMode(nextMode) {
+        if (nextMode !== mode) setExportFeedback(null);
+        setMode(nextMode);
     }
 
     return (
@@ -168,8 +218,8 @@ function App() {
                         <p>{live ? "Speak into your microphone and see your words appear as you talk." : "Turn audio and video recordings into text, entirely on your device."}</p>
                     </div>
                     <div className="mode-switch" role="group" aria-label="Transcription mode">
-                        <button aria-pressed={!live} disabled={busy} onClick={() => setMode("file")}>File</button>
-                        <button aria-pressed={live} disabled={busy} onClick={() => setMode("live")}>Microphone</button>
+                        <button aria-pressed={!live} disabled={busy} onClick={() => changeMode("file")}>File</button>
+                        <button aria-pressed={live} disabled={busy} onClick={() => changeMode("live")}>Microphone</button>
                     </div>
                 </div>
 
@@ -177,7 +227,7 @@ function App() {
                     <section className="input-panel" aria-labelledby="audio-heading">
                         <div className="input-header">
                             <h2 id="audio-heading">{live ? "Microphone" : "Media source"}</h2>
-                            {live && <button className="secondary-button clear-button" onClick={resetLive} disabled={!canClearLive}>Clear</button>}
+                            <button className="secondary-button clear-button" onClick={live ? resetLive : resetFile} disabled={live ? !canClearLive : !canClearFile}>Clear</button>
                         </div>
                         {live ? (
                             <>
@@ -212,6 +262,7 @@ function App() {
                             setLanguage(event.target.value);
                             setResult(null);
                             setError("");
+                            setExportFeedback(null);
                         }}>
                             {languages.map((item) => (
                                 <option key={item.code} value={item.code}>{item.name}</option>
@@ -219,7 +270,7 @@ function App() {
                         </select>
 
                         {live ? (
-                            liveStatus === "idle" ? <button className="primary-button" onClick={startLive}>Start listening</button> :
+                            liveStatus === "idle" ? <button className="primary-button" onClick={startLive} disabled={busy}>Start listening</button> :
                             listening ? <button className="primary-button stop-button" onClick={() => controller.current?.stop()}>Stop listening</button> :
                             liveStatus === "stopping" || liveStatus === "cancelling" ? <button className="primary-button" disabled>{liveStatus === "stopping" ? "Finalizing…" : "Cancelling…"}</button> :
                             <button className="primary-button" onClick={() => { setLiveStatus("cancelling"); controller.current?.finish(); }}>Cancel startup</button>
@@ -275,6 +326,21 @@ function App() {
                                     : "Choose an audio or video file to start transcription."}</p>
                             </div>
                         )}
+                        <div className="export-footer">
+                            {exportFeedback && (
+                                <p className={`export-feedback ${exportFeedback.error ? "export-error" : "export-success"}`} role={exportFeedback.error ? "alert" : "status"}>
+                                    {exportFeedback.message}
+                                </p>
+                            )}
+                            <div className="export-actions" role="group" aria-label="Export transcript">
+                                <button className="secondary-button" disabled={!canExport} onClick={() => exportTranscript("txt")}>
+                                    {operation === "exporting-txt" ? "Saving..." : "Export TXT"}
+                                </button>
+                                <button className="secondary-button" disabled={!canExport || !exportWords?.length} onClick={() => exportTranscript("srt")}>
+                                    {operation === "exporting-srt" ? "Saving..." : "Export SRT"}
+                                </button>
+                            </div>
+                        </div>
                     </section>
                 </div>
             </div>

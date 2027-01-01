@@ -8,7 +8,7 @@ use std::{
 };
 use tinyasr::{DEFAULT_BEAM, Event, Models, Options, SAMPLE_RATE, Session, Transcription, Word};
 
-const USAGE: &str = "Usage: tinyasr-cli <model.tzf> <silero_vad.onnx> <language> <audio.wav|--stream> [threads]\n\nAudio: 16-bit PCM WAV, mono, 16000 Hz.\n--stream: raw signed 16-bit little-endian mono PCM at 16000 Hz on stdin; close stdin to finish.\nLanguage: one code supported by the model, e.g. en, hi, mr.\nThreads: optional positive integer (default: up to 4).\nTranscript is printed to stdout; diagnostics go to stderr.";
+const USAGE: &str = "Usage: tinyasr-cli <model.tzf> <silero_vad.onnx> <language> <audio.wav|--stream> [threads] [--timed]\n\nAudio: 16-bit PCM WAV, mono, 16000 Hz.\n--stream: raw signed 16-bit little-endian mono PCM at 16000 Hz on stdin; close stdin to finish.\n--timed: emit the words-v1 protocol with word timestamps.\nLanguage: one code supported by the model, e.g. en, hi, mr.\nThreads: optional positive integer (default: up to 4).\nTranscript is printed to stdout; diagnostics go to stderr.";
 
 struct Wav {
     reader: BufReader<File>,
@@ -131,8 +131,49 @@ fn stream_text(words: impl IntoIterator<Item = Word>, wrote: &mut bool) -> Strin
     text
 }
 
-fn write_events(out: &mut impl Write, events: Vec<Event>, wrote: &mut bool) -> io::Result<()> {
+// words-v1: event followed by repeating tab-separated groups of
+// start seconds, end seconds, join (0/1), and word text.
+fn write_timed_words(
+    out: &mut impl Write,
+    event: &str,
+    words: impl IntoIterator<Item = Word>,
+) -> io::Result<()> {
+    write!(out, "{event}")?;
+    for word in words {
+        write!(
+            out,
+            "\t{}\t{}\t{}\t{}",
+            word.start,
+            word.end,
+            u8::from(word.join),
+            word.text
+                .replace('\\', "\\\\")
+                .replace('\r', "\\r")
+                .replace('\n', "\\n")
+                .replace('\t', "\\t")
+        )?;
+    }
+    writeln!(out)
+}
+
+fn write_events(
+    out: &mut impl Write,
+    events: Vec<Event>,
+    wrote: &mut bool,
+    timed: bool,
+) -> io::Result<()> {
     for event in events {
+        if timed {
+            match event {
+                Event::Commit(words) => write_timed_words(out, "commit", words)?,
+                Event::Partial { open, tail } => {
+                    write_timed_words(out, "partial", open.into_iter().chain(tail))?
+                }
+                Event::Replace(words) => write_timed_words(out, "replace", words)?,
+                Event::Eou { .. } => {}
+            }
+            continue;
+        }
         match event {
             Event::Commit(words) => writeln!(out, "commit\t{}", stream_text(words, wrote))?,
             Event::Partial { open, tail } => {
@@ -153,7 +194,7 @@ fn write_events(out: &mut impl Write, events: Vec<Event>, wrote: &mut bool) -> i
     out.flush()
 }
 
-fn stream(models: &Models, lang: &str) -> Result<(), String> {
+fn stream(models: &Models, lang: &str, timed: bool) -> Result<(), String> {
     let mut session = Session::new(
         models,
         lang,
@@ -164,7 +205,7 @@ fn stream(models: &Models, lang: &str) -> Result<(), String> {
     )?;
     let mut input = io::stdin().lock();
     let mut out = io::stdout().lock();
-    writeln!(out, "ready")
+    writeln!(out, "{}", if timed { "ready\twords-v1" } else { "ready" })
         .and_then(|_| out.flush())
         .map_err(|e| e.to_string())?;
     let mut bytes = [0u8; 6400]; // 200 ms of 16 kHz mono PCM
@@ -189,25 +230,29 @@ fn stream(models: &Models, lang: &str) -> Result<(), String> {
                 .chunks_exact(2)
                 .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
                 .collect();
-            write_events(&mut out, session.push(&samples), &mut wrote)
+            write_events(&mut out, session.push(&samples), &mut wrote, timed)
                 .map_err(|e| e.to_string())?;
         }
         if count < bytes.len() {
             break;
         }
     }
-    write_events(&mut out, session.finish(), &mut wrote).map_err(|e| e.to_string())?;
-    writeln!(out, "partial\t")
+    write_events(&mut out, session.finish(), &mut wrote, timed).map_err(|e| e.to_string())?;
+    writeln!(out, "{}", if timed { "partial" } else { "partial\t" })
         .and_then(|_| out.flush())
         .map_err(|e| e.to_string())?;
     Ok(())
 }
 
 fn run() -> Result<(), String> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
+    let mut args: Vec<_> = env::args_os().skip(1).collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         println!("{USAGE}");
         return Ok(());
+    }
+    let timed = args.last().is_some_and(|arg| arg == "--timed");
+    if timed {
+        args.pop();
     }
     if !(4..=5).contains(&args.len()) {
         return Err(USAGE.into());
@@ -233,7 +278,7 @@ fn run() -> Result<(), String> {
         Models::load_file(&args[0], &args[1]).map_err(|e| format!("Model load failed: {e}"))?;
     models.set_threads(threads);
     if streaming {
-        return stream(&models, lang);
+        return stream(&models, lang, timed);
     }
     let mut wav = wav.expect("file mode has a WAV reader");
     let duration = wav.remaining as f64 / 2.0 / f64::from(SAMPLE_RATE);
@@ -244,6 +289,9 @@ fn run() -> Result<(), String> {
     );
     let mut out = io::stdout().lock();
     let mut wrote = false;
+    if timed {
+        writeln!(out, "words-v1").map_err(|e| e.to_string())?;
+    }
     let mut bytes = [0u8; 32000];
     let mut samples = Vec::with_capacity(16000);
     while wav.remaining > 0 {
@@ -251,14 +299,27 @@ fn run() -> Result<(), String> {
             .map_err(|e| format!("Audio read failed: {e}"))?;
         transcription.push(&samples);
         for words in transcription.by_ref() {
-            write_words(&mut out, words, &mut wrote).map_err(|e| e.to_string())?;
+            if timed {
+                wrote |= !words.is_empty();
+                write_timed_words(&mut out, "commit", words).map_err(|e| e.to_string())?;
+            } else {
+                write_words(&mut out, words, &mut wrote).map_err(|e| e.to_string())?;
+            }
         }
     }
     transcription.finish();
     for words in transcription {
-        write_words(&mut out, words, &mut wrote).map_err(|e| e.to_string())?;
+        if timed {
+            wrote |= !words.is_empty();
+            write_timed_words(&mut out, "commit", words).map_err(|e| e.to_string())?;
+        } else {
+            write_words(&mut out, words, &mut wrote).map_err(|e| e.to_string())?;
+        }
     }
-    writeln!(out).map_err(|e| e.to_string())?;
+    if !timed {
+        writeln!(out).map_err(|e| e.to_string())?;
+    }
+    out.flush().map_err(|e| e.to_string())?;
     if !wrote {
         eprintln!("No speech recognized.");
     }

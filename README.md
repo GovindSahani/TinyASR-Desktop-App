@@ -11,7 +11,8 @@ A work-in-progress Windows desktop application for local, offline speech-to-text
 - [x] Build a standalone Windows command-line executable.
 - [x] Verify English transcription with a local WAV recording.
 - [ ] Verify Hindi and Marathi transcription with representative speech.
-- [ ] Build Electron and React desktop UI.
+- [x] Set up Electron, React and sandboxed IPC.
+- [x] Verify English file transcription from the desktop UI.
 - [ ] Add microphone streaming, audio/video import and TXT/SRT export.
 - [ ] Add model download management and Windows packaging.
 
@@ -19,10 +20,11 @@ A work-in-progress Windows desktop application for local, offline speech-to-text
 
 - `engine/` — upstream [TinyASR Rust library](https://github.com/dkaraush/tinyasr), planned as a Git submodule.
 - `cli/` — application-specific Rust command-line wrapper for native inference.
+- `desktop/` - Electron application, React interface and native process integration.
 - `models/` — locally downloaded model files (not tracked in Git).
 - `scripts/` — development utilities for testing.
 
-The planned Electron main process will run the native inference executable and pass results to a React renderer. The CLI currently supports finished recordings only.
+The Electron main process runs the native inference executable and passes results to a React renderer through IPC. The CLI currently supports finished recordings only.
 
 ## Getting started
 
@@ -49,6 +51,29 @@ cargo build --release --offline --manifest-path .\cli\Cargo.toml
 If PowerShell script execution is restricted, use an existing 16-bit PCM mono WAV file recorded at 16,000 Hz instead of the generated sample.
 
 For usage and current limitations, see [the CLI documentation](cli/README.md). Models and personal audio are excluded from Git. 
+
+## Desktop development
+
+Install Node.js and ensure the native CLI and models above are available. From the project root:
+
+```powershell
+cd desktop
+npm install
+npm run dev
+```
+
+In a second terminal, from the project root:
+
+```powershell
+cd desktop
+npm run electron
+```
+
+In the desktop window, browse for `cli/tests/english.wav`, choose English, and press **Transcribe audio**. The file transcription interface currently accepts 16-bit PCM mono WAV at 16 kHz. Other formats, recording, and exports are not yet implemented. Hindi and Marathi are selectable, but recognition quality is still awaiting testing.
+
+## Development workflow
+
+Before starting a new phase, verify the current phase, review pending Git changes, commit the tested implementation, and push it to GitHub. Keep model weights, personal recordings, generated binaries, dependencies, and locally installed AI skill files out of commits.
 
 ## Credits
 

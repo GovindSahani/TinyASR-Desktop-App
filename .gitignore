@@ -21,3 +21,7 @@
 *.log
 .vscode/
 .idea/
+
+# Locally installed AI coding skills (keep skills-lock.json for reproducibility)
+/.agents/skills/
+/.claude/skills/

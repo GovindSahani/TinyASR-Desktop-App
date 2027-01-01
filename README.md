@@ -16,8 +16,8 @@ A work-in-progress Windows desktop application for local, offline speech-to-text
 - [x] Implement audio/video import and automatic format conversion (Phase 4; manual verification pending).
 - [x] Implement live microphone transcription (Phase 5; manually verified).
 - [x] Add TXT/SRT export (Phase 6; manually verified).
-- [x] Add model download management (Phase 7; desktop verification pending).
-- [ ] Add Windows packaging.
+- [x] Add model download management (Phase 7; manually verified).
+- [x] Add portable Windows x64 packaging (Phase 8; manually verified).
 
 ## Architecture
 
@@ -160,7 +160,7 @@ Packs group languages sharing the same model file, so installing one pack makes 
 
 The catalogue in `desktop/electron/model-catalog.json` is based on the local upstream `engine/models.json` manifest and the exact Git LFS archive sizes and SHA-256 digests published in [TinyASR's initial Hugging Face release](https://huggingface.co/TelegramMessenger/TinyASR/tree/444b8ff30da9237f4b0e9532bf483d158dde40cb/models). The app downloads from that immutable revision, rather than following a moving branch. Optional automatic language detection (TinyLID) and paragraph formatting (TinyPar) are not used by the current CLI and are not offered as speech packs.
 
-The app verifies the compressed download size and SHA-256 digest while streaming gzip decompression into a bounded temporary file. It then moves the verified model into the project-root `models/` folder. The original English, Hindi/Marathi and VAD files are recognized from their known decoded hashes; newly downloaded packs receive local verification metadata containing the decoded hash and size. These files are used to check model integrity offline during refresh and before inference. Manually copied additional model files without verification metadata will be marked for repair. No second compressed copy is saved, and previous manually downloaded `.gz` archives are left untouched. The displayed model storage total counts unpacked model files only.
+The app verifies the compressed download size and SHA-256 digest while streaming gzip decompression into a bounded temporary file. It then moves the verified model into the project-root `models/` folder during development, or `%APPDATA%\TinyASR Desktop\models` when packaged. The original English, Hindi/Marathi and VAD files are recognized from their known decoded hashes; newly downloaded packs receive local verification metadata containing the decoded hash and size. These files are used to check model integrity offline during refresh and before inference. Manually copied additional model files without verification metadata will be marked for repair. No second compressed copy is saved, and previous manually downloaded `.gz` archives are left untouched. The displayed model storage total counts unpacked model files only.
 
 Both File and Microphone modes require the selected speech pack plus VAD. Model management is blocked during transcription so files cannot be removed while in use. Internet access is needed only to download or repair models; transcription and exports remain local. New upstream releases are not automatically added; catalogue updates should be reviewed alongside engine compatibility.
 
@@ -178,6 +178,61 @@ Run the model-management and transcript-export tests from the project root:
 ```powershell
 node --test desktop/electron/models.test.cjs desktop/electron/transcript-export.test.cjs
 ```
+
+### Phase 8: Windows portable application
+
+Build on a Windows x64 machine with Node.js, Rust (including `x86_64-pc-windows-msvc`), the MSVC build tools and the project's Git submodule checked out. From the project root:
+
+```powershell
+cd desktop
+npm install
+npm run package:win
+```
+
+The package command builds the React production UI, compiles the native TinyASR CLI in release mode with a statically linked CRT, copies the installed Electron runtime and creates a new release folder:
+
+```text
+desktop/out/TinyASR-Desktop-0.1.0-win-x64/
+  TinyASR Desktop.exe
+  START-HERE.txt
+  resources/
+    app/        (compiled UI and Electron code)
+    bin/        (native TinyASR engine executable)
+    licenses/   (third-party notices)
+  ...           (remaining Electron runtime files)
+```
+
+Run `TinyASR Desktop.exe` directly with the entire release folder intact. No Vite server, Node.js or Rust installation is needed on the target computer. This is a **portable, unsigned Windows x64 preview**, not a single-file executable or an installation wizard. For distribution, ZIP the entire release folder and have recipients extract it before launching. The executable has not yet been rebranded with a custom Windows icon or signed. Rebuilding preserves earlier release folders by adding a numbered suffix instead of overwriting them.
+
+The packaged renderer loads locally through the secure `tinyasr://app` scheme, not localhost. The development workflow is unchanged. Packaged inference uses `resources/bin/tinyasr-cli.exe`; downloaded model data remains in `%APPDATA%\TinyASR Desktop\models` across application versions and is not included in the release or deleted when the release folder is removed. Only one packaged instance can run at a time. FFmpeg is deliberately not bundled; to transcribe MP3, video and incompatible WAV formats, install FFmpeg separately as described in Phase 4. Compatible WAV files and microphone transcription do not require FFmpeg.
+
+On first launch, use Models to download the desired pack and shared VAD. Alternatively, to reuse development models without downloading them again, close the packaged app, then run the following from the project root (existing destination files are not overwritten):
+
+```powershell
+$destination = Join-Path $env:APPDATA 'TinyASR Desktop\models'
+New-Item -ItemType Directory -Force -Path $destination | Out-Null
+Get-ChildItem .\models -Force -File | Where-Object {
+    $_.Extension -in '.tzf', '.onnx' -or $_.Name -like '.*.verified.json'
+} | ForEach-Object {
+    if (-not (Test-Path -LiteralPath (Join-Path $destination $_.Name))) {
+        Copy-Item -LiteralPath $_.FullName -Destination $destination
+    }
+}
+```
+
+For new packs, copy both the unpacked model and its `.verified.json` metadata to preserve offline integrity verification. The Models tab can repair anything that fails validation.
+
+Manual verification of the **packaged** app:
+
+1. Stop Vite and close any development Electron window. Launch the release EXE directly and confirm the UI renders.
+2. Install or copy a speech pack and VAD. Restart and confirm the model remains installed.
+3. Disconnect from the internet and transcribe a compatible WAV. Test MP3/video if FFmpeg is installed.
+4. Test live microphone transcription, Stop and Clear, then export TXT and SRT from both modes.
+5. Move or copy the entire release folder to a different location and launch again. Confirm the same installed models are available.
+6. If possible, repeat on another Windows x64 machine without Node.js, Rust or the project source; install FFmpeg only if testing media conversion.
+
+Run all backend tests with `npm test` and UI lint with `npm run lint` from `desktop/`. The release folder and native build outputs are ignored by Git; publish release artifacts separately after manual verification.
+
 ## Development workflow
 
 Before starting a new phase, verify the current phase, review pending Git changes, commit the tested implementation, and push it to GitHub. Keep model weights, personal recordings, generated binaries, dependencies, and locally installed AI skill files out of commits.

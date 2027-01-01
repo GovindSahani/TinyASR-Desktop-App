@@ -3,6 +3,7 @@ const { createInterface } = require("node:readline");
 const { UserError } = require("./errors.cjs");
 const { getInferenceConfig } = require("./transcription.cjs");
 const { parseWordEvent, formatWords } = require("./timed-words.cjs");
+const { engineRepairMessage } = require("./runtime-paths.cjs");
 
 // One child process and one native inference session per microphone recording.
 class LiveSession {
@@ -46,14 +47,14 @@ class LiveSession {
         });
         child.on("error", (error) => {
             console.error("Live TinyASR process:", error);
-            this.fail("Could not start the TinyASR engine. Rebuild the CLI and try again.");
+            this.fail(`Could not start the TinyASR engine. ${engineRepairMessage()}`);
         });
         child.once("close", (code) => {
             lines.close();
             if (!this.cancelled && (!this.stopping || code !== 0)) {
                 this.error ||= this.ready
                     ? "Live transcription stopped unexpectedly. Start a new session."
-                    : "Could not load the streaming engine. Rebuild the CLI and check the language model.";
+                    : `Could not load the streaming engine. Check the language model. ${engineRepairMessage()}`;
             }
             this.finish();
         });
@@ -67,7 +68,7 @@ class LiveSession {
                     return;
                 }
                 if (!this.ready) {
-                    this.fail("Rebuild the TinyASR CLI to enable transcript exports.");
+                    this.fail(`The TinyASR engine is incompatible. ${engineRepairMessage()}`);
                     return;
                 }
                 try {
@@ -78,7 +79,7 @@ class LiveSession {
                     this.send(type, text, type === "partial" ? undefined : words);
                 } catch (error) {
                     console.error("Invalid live transcription event:", error);
-                    this.fail("TinyASR returned invalid transcript data. Rebuild the CLI and try again.");
+                    this.fail(`TinyASR returned invalid transcript data. ${engineRepairMessage()}`);
                 }
             });
         });

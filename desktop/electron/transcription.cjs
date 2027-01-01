@@ -1,13 +1,12 @@
 const { stat } = require("node:fs/promises");
-const path = require("node:path");
 const { withPreparedAudio } = require("./media.cjs");
 const { runLocalProcess } = require("./local-process.cjs");
 const { UserError } = require("./errors.cjs");
 const { parseFileTranscript } = require("./timed-words.cjs");
 const { modelById, modelForLanguage, requireModel } = require("./models.cjs");
 
-const projectRoot = path.resolve(__dirname, "..", "..");
-const executable = path.join(projectRoot, "cli", "target", "release", "tinyasr-cli.exe");
+const { runtimePaths, engineRepairMessage } = require("./runtime-paths.cjs");
+const { executable } = runtimePaths();
 
 async function requireFile(filePath, message) {
     const info = await stat(filePath).catch(() => null);
@@ -18,7 +17,7 @@ async function requireFile(filePath, message) {
 
 async function getInferenceConfig(language) {
     const model = modelForLanguage(language);
-    await requireFile(executable, "The TinyASR CLI is missing. Build the release executable first.");
+    await requireFile(executable, `The TinyASR engine executable is missing. ${engineRepairMessage()}`);
     const modelPath = await requireModel(model);
     const vadPath = await requireModel(modelById("vad"));
     return { executable, modelPath, vadPath, language };
@@ -54,7 +53,7 @@ async function runInference(audioPath, modelPath, vadPath, language, signal) {
         if (signal?.aborted) throw new UserError("Transcription cancelled.");
         if (error instanceof UserError) throw error;
         if (error.stderr?.includes("Usage: tinyasr-cli")) {
-            throw new UserError("Rebuild the TinyASR CLI to enable transcript exports.");
+            throw new UserError(`The TinyASR engine is incompatible. ${engineRepairMessage()}`);
         }
         throw new UserError("TinyASR could not transcribe this recording. Try another file or restart the application.", { cause: error });
     }

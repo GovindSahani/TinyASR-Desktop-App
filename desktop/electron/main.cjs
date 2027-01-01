@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, screen } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, protocol, screen } = require("electron");
 const { stat, writeFile } = require("node:fs/promises");
 const path = require("node:path");
 const { transcribeAudio } = require("./transcription.cjs");
@@ -7,8 +7,19 @@ const { UserError, handleRequest } = require("./errors.cjs");
 const { LiveSession } = require("./live.cjs");
 const { createExportContent } = require("./transcript-export.cjs");
 const { modelById, inspectModel, listModels, downloadModel, removeModel } = require("./models.cjs");
+const { runtimePaths } = require("./runtime-paths.cjs");
+const { appScheme, packagedOrigin, developmentOrigin, isAppUrl, createRendererHandler } = require("./app-protocol.cjs");
 
-const appOrigin = "http://localhost:5173";
+const appOrigin = app.isPackaged ? packagedOrigin : developmentOrigin;
+if (app.isPackaged) {
+    // A secure, standard origin is needed for getUserMedia, AudioWorklet and
+    // crypto.randomUUID. No HTTP server or privileged filesystem access.
+    protocol.registerSchemesAsPrivileged([{ scheme: appScheme, privileges: {
+        standard: true, secure: true, supportFetchAPI: true, corsEnabled: true
+    } }]);
+}
+
+let mainContents = null;
 
 let selectedAudioPath = null;
 let selecting = false;
@@ -41,21 +52,22 @@ function createWindow() {
     });
 
     const contents = window.webContents;
-    const trusted = (candidate) => candidate === contents && !candidate.isDestroyed() && candidate.getURL().startsWith(`${appOrigin}/`);
+    mainContents = contents;
+    const trusted = (candidate) => candidate === contents && !candidate.isDestroyed() && isAppUrl(candidate.getURL(), appOrigin);
     const microphoneAllowed = (candidate) => trusted(candidate) && activeLive?.owner === candidate && activeLive.ready && !activeLive.cancelled;
     // Only this local application may request microphone access; not camera,
     // screen sharing or external pages.
     contents.session.setPermissionCheckHandler((candidate, permission, origin, details) =>
-        Boolean(microphoneAllowed(candidate) && (origin === appOrigin || origin === `${appOrigin}/`) && details.isMainFrame && permission === "media" && details.mediaType === "audio")
+        Boolean(microphoneAllowed(candidate) && isAppUrl(origin, appOrigin) && details.isMainFrame && permission === "media" && details.mediaType === "audio")
     );
     contents.session.setPermissionRequestHandler((candidate, permission, callback, details) => {
         callback(Boolean(microphoneAllowed(candidate) && permission === "media" && details.isMainFrame &&
-            details.requestingUrl?.startsWith(`${appOrigin}/`) &&
+            isAppUrl(details.requestingUrl, appOrigin) &&
             details.mediaTypes?.length === 1 && details.mediaTypes[0] === "audio"));
     });
     contents.setWindowOpenHandler(() => ({ action: "deny" }));
     contents.on("will-navigate", (event, url) => {
-        if (!url.startsWith(`${appOrigin}/`)) event.preventDefault();
+        if (!isAppUrl(url, appOrigin)) event.preventDefault();
     });
     const cancelLive = () => {
         if (activeModelOperation?.owner === contents) activeModelOperation.controller?.abort();
@@ -66,7 +78,19 @@ function createWindow() {
     contents.on("did-start-navigation", (event) => {
         if (event.isMainFrame && !event.isInPlace) cancelLive();
     });
-    window.loadURL(appOrigin);
+    window.loadURL(`${appOrigin}/`).catch((error) => {
+        console.error("Could not load TinyASR:", error);
+        dialog.showErrorBox("TinyASR Desktop", app.isPackaged
+            ? "Could not load the application. Extract a fresh copy of TinyASR Desktop."
+            : "Could not load the development server. Start npm run dev and try again.");
+        app.quit();
+    });
+}
+
+function verifySender(event) {
+    if (event.sender !== mainContents || !event.senderFrame || event.senderFrame.parent || !isAppUrl(event.senderFrame.url, appOrigin)) {
+        throw new UserError("Invalid desktop application request.");
+    }
 }
 
 ipcMain.handle("ping", () => {
@@ -74,6 +98,7 @@ ipcMain.handle("ping", () => {
 });
 
 ipcMain.handle("audio:select", handleRequest("Could not open the file picker. Please try again.", async (event) => {
+    verifySender(event);
     if (selecting || exporting || activeTranscription || activeLive || activeModelOperation) {
         throw new UserError("Finish the current operation first.");
     }
@@ -119,6 +144,7 @@ ipcMain.handle("audio:select", handleRequest("Could not open the file picker. Pl
 }));
 
 ipcMain.handle("audio:transcribe", handleRequest("Could not complete transcription. Please try again or restart TinyASR.", async (event, language) => {
+    verifySender(event);
     if (selecting || exporting || activeTranscription || activeLive || activeModelOperation) {
         throw new UserError("Finish the current operation first.");
     }
@@ -138,9 +164,7 @@ ipcMain.handle("audio:transcribe", handleRequest("Could not complete transcripti
 }));
 
 ipcMain.handle("audio:clear", handleRequest("Could not clear the recording. Please try again.", (event) => {
-    if (!event.senderFrame || event.senderFrame.parent || !event.senderFrame.url.startsWith(`${appOrigin}/`)) {
-        throw new UserError("Invalid clear request.");
-    }
+    verifySender(event);
     if (selecting || exporting || activeTranscription || activeLive || activeModelOperation) {
         throw new UserError("Finish the current operation first.");
     }
@@ -149,9 +173,7 @@ ipcMain.handle("audio:clear", handleRequest("Could not clear the recording. Plea
 }));
 
 ipcMain.handle("transcript:export", handleRequest("Could not save the transcript. Choose another location and try again.", async (event, payload) => {
-    if (!event.senderFrame || event.senderFrame.parent || !event.senderFrame.url.startsWith(`${appOrigin}/`)) {
-        throw new UserError("Invalid transcript export request.");
-    }
+    verifySender(event);
     if (selecting || exporting || activeTranscription || activeLive || activeModelOperation) {
         throw new UserError("Finish the current operation first.");
     }
@@ -183,8 +205,8 @@ ipcMain.handle("transcript:export", handleRequest("Could not save the transcript
 }));
 
 function verifyLiveSender(event, id) {
-    if (!event.senderFrame || event.senderFrame.parent || !event.senderFrame.url.startsWith(`${appOrigin}/`) ||
-        typeof id !== "string" || !/^[a-f0-9-]{36}$/i.test(id)) {
+    verifySender(event);
+    if (typeof id !== "string" || !/^[a-f0-9-]{36}$/i.test(id)) {
         throw new UserError("Invalid microphone session request.");
     }
 }
@@ -224,9 +246,7 @@ ipcMain.handle("live:cancel", handleRequest("Could not cancel live transcription
 }));
 
 function verifyModelSender(event) {
-    if (!event.senderFrame || event.senderFrame.parent || !event.senderFrame.url.startsWith(`${appOrigin}/`)) {
-        throw new UserError("Invalid model management request.");
-    }
+    verifySender(event);
 }
 
 function requireModelIdle() {
@@ -295,7 +315,22 @@ ipcMain.handle("models:remove", handleRequest("Could not remove the model. Check
     }
 }));
 
-app.whenReady().then(createWindow);
+// Only one packaged instance may manage the per-user model storage at once.
+if (app.isPackaged && !app.requestSingleInstanceLock()) {
+    app.quit();
+} else {
+    app.on("second-instance", () => {
+        const window = BrowserWindow.getAllWindows()[0];
+        if (window) {
+            if (window.isMinimized()) window.restore();
+            window.focus();
+        }
+    });
+    app.whenReady().then(() => {
+        if (app.isPackaged) protocol.handle(appScheme, createRendererHandler(runtimePaths().rendererDirectory));
+        createWindow();
+    });
+}
 
 app.on("before-quit", (event) => {
     if (activeTranscription || activeLive || activeModelOperation) {

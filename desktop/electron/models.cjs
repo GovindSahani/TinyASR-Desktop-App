@@ -7,7 +7,8 @@ const { pipeline } = require("node:stream/promises");
 const { createGunzip } = require("node:zlib");
 const { UserError } = require("./errors.cjs");
 
-const modelDirectory = path.resolve(__dirname, "..", "..", "models");
+const { runtimePaths } = require("./runtime-paths.cjs");
+const { modelDirectory } = runtimePaths();
 const { catalog, baseUrl, revision, engineVersion } = require("./model-catalog.cjs");
 const maxDecodedBytes = 128 * 1024 * 1024;
 
